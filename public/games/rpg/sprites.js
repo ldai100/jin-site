@@ -569,3 +569,92 @@ function battleBackground(kind) {
   SPRITE_CACHE[key] = c;
   return c;
 }
+
+// ---------------------------------------------------------------- action game sprites
+// A monster shrunk down to walk around the map. Big art in, little pixel sprite out.
+function smallMonster(id, size, faceLeft) {
+  const key = `sm:${id}:${size}:${faceLeft ? 1 : 0}`;
+  if (SPRITE_CACHE[key]) return SPRITE_CACHE[key];
+  const big = monsterCanvas(id);
+  const w = Math.round(size * big.width / Math.max(big.width, big.height));
+  const h = Math.round(size * big.height / Math.max(big.width, big.height));
+  const c = document.createElement("canvas");
+  c.width = w + 2; c.height = h + 2;
+  const g = c.getContext("2d");
+  g.imageSmoothingEnabled = true;
+  g.imageSmoothingQuality = "high";
+  if (faceLeft) { g.translate(c.width, 0); g.scale(-1, 1); }
+  g.drawImage(big, 1, 1, w, h);
+  const img = g.getImageData(0, 0, c.width, c.height), d = img.data;
+  const solid = (x, y) => x >= 0 && y >= 0 && x < c.width && y < c.height && d[(y * c.width + x) * 4 + 3] === 255;
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] < 110) { d[i + 3] = 0; continue; }
+    const a = d[i + 3] / 255;
+    // undo the dark outline bleeding in, and make colors a bit punchier
+    for (let k = 0; k < 3; k++) d[i + k] = Math.min(255, Math.round((d[i + k] / a - 128) * 1.12 + 128));
+    d[i + 3] = 255;
+  }
+  const edge = [];
+  for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+    if (!solid(x, y) && (solid(x - 1, y) || solid(x + 1, y) || solid(x, y - 1) || solid(x, y + 1))) edge.push((y * c.width + x) * 4);
+  }
+  for (const i of edge) { d[i] = 0x1b; d[i + 1] = 0x14; d[i + 2] = 0x24; d[i + 3] = 255; }
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.clearRect(0, 0, c.width, c.height);
+  g.putImageData(img, 0, 0);
+  return (SPRITE_CACHE[key] = c);
+}
+
+// Dad as a big walking boss (twice normal size)
+function bigPersonCanvas(L, dir, frame, key) {
+  return cached(`bp:${key}:${dir}:${frame}`, () => personPix(L, dir, frame).scaled(2));
+}
+
+const ICONS = {
+  heart(kind) { // kind: 4 = full, 2 = half, 0 = empty
+    const P = new Pix(9, 8), red = "#e8312a", empty = "#3a2430";
+    const rows = ["011000110", "111101111", "111111111", "111111111", "011111110", "001111100", "000111000", "000010000"];
+    rows.forEach((r, y) => [...r].forEach((v, x) => { if (v === "1") P.set(x, y, kind === 4 || (kind === 2 && x < 5) ? red : empty); }));
+    if (kind) P.set(2, 1, "#ffb3b0").set(1, 2, "#ffb3b0");
+    return P.outline();
+  },
+  coin(big) {
+    const P = new Pix(8, 8), c = big ? "#ff6b4a" : "#f4c430";
+    P.ellipse(4, 4, 3.4, 3.4, c, sh(c)).rect(3, 3, 2, 2, shade(c, -0.45));
+    return P.outline();
+  },
+  peach() {
+    const P = new Pix(12, 12), c = "#ffb08a";
+    P.ellipse(6, 7, 4.6, 4.2, c, sh(c)).line(6, 3, 6, 10, "#ff8a7a", 1).poly([[6, 3], [10, 0], [9, 3]], "#5aa04a").set(5, 5, "#fff0e0");
+    return P.outline();
+  },
+  firecracker() {
+    const P = new Pix(8, 12);
+    P.rect(2, 3, 4, 8, "#d62828").rect(2, 5, 4, 1, "#f4c430").rect(2, 8, 4, 1, "#f4c430").rect(3, 3, 1, 8, "#ff6b5a").line(4, 3, 6, 0, "#e8d8a8", 1);
+    return P.outline();
+  },
+  bun() {
+    const P = new Pix(10, 8), c = "#f5ecd8";
+    P.ellipse(5, 5, 4.4, 3, c, sh(c)).line(3, 3, 5, 2, "#d8c8a8", 1).line(5, 2, 7, 3, "#d8c8a8", 1);
+    return P.outline();
+  },
+  banana() {
+    const P = new Pix(8, 8);
+    P.chain([[1, 2], [3, 6], [7, 6]], 1.2, 1.2, "#f4d03f").set(1, 1, "#6b4a10");
+    return P.outline();
+  },
+  slipper() {
+    const P = new Pix(10, 7), c = "#3b6ea5";
+    P.ellipse(5, 4, 4.4, 2.4, c, sh(c)).rect(4, 2, 3, 1, "#f4f4f4");
+    return P.outline();
+  },
+  chest(open) {
+    const P = new Pix(16, 14), wood = "#9c5a28", gold = "#e8b33a";
+    P.rect(1, 6, 14, 7, wood).rect(1, 6, 14, 1, shade(wood, 0.2)).rect(1, 12, 14, 1, shade(wood, -0.3));
+    if (open) P.rect(1, 2, 14, 3, shade(wood, -0.35)).rect(2, 4, 12, 2, "#2a1408");
+    else P.rect(1, 2, 14, 4, shade(wood, 0.1)).rect(1, 2, 14, 1, shade(wood, 0.3));
+    P.rect(1, 2, 1, 11, gold).rect(14, 2, 1, 11, gold).rect(7, open ? 6 : 5, 2, 3, gold);
+    return P.outline();
+  },
+};
+function icon(name, arg) { return cached(`icon:${name}:${arg}`, () => ICONS[name](arg)); }

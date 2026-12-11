@@ -1,14 +1,17 @@
 // =====================================================================
-//  The game engine for Jin's Quest.
+//  The game engine for Jin's Quest: a real-time action adventure.
 //  The world (maps, people, monsters) is in data.js, the pixel art in sprites.js,
 //  and the music in audio.js.
 // =====================================================================
 (() => {
-  const T = 16, VW = 20, VH = 12, LW = VW * T, LH = VH * T, SC = 4, STEP_MS = 180;
-  const GROUND_Y = 152, FOE_X = 92, HERO_X = 240;
-  const SAVE_KEY = "jin-rpg-save";
+  const T = 16, VW = 20, VH = 12, LW = VW * T, LH = VH * T, SC = 4;
+  const SAVE_KEY = "jin-quest-save-v2";
   const DIRS = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
   const OPPOSITE = { up: "down", down: "up", left: "right", right: "left" };
+  const WALK_SPEED = 76;          // pixels per second
+  const SWING_MS = 230, SPIN_MS = 420, CHARGE_MS = 650;
+  const HURT_MS = 1000;           // how long Jin blinks (can't be hurt) after a hit
+  const FUSE_MS = 1300, BLAST_R = 34;
 
   const $ = (id) => document.getElementById(id);
   const mk = (w, h) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; };
@@ -22,27 +25,31 @@
     const c = mk(view.width, view.height), g = c.getContext("2d");
     const gr = g.createRadialGradient(c.width / 2, c.height / 2, c.height * 0.35, c.width / 2, c.height / 2, c.width * 0.62);
     gr.addColorStop(0, "rgba(0,0,0,0)");
-    gr.addColorStop(1, "rgba(0,0,0,0.55)");
+    gr.addColorStop(1, "rgba(0,0,0,0.5)");
     g.fillStyle = gr;
     g.fillRect(0, 0, c.width, c.height);
     return c;
   })();
 
   let S = null;            // everything that gets saved
-  let mode = "title";      // title | walk | talk | battle | shop | menu | end | busy
-  let moving = null, held = [], stepCount = 0, stepsSinceFight = 0;
-  let B = null;            // the current battle
+  let mode = "title";      // title | play | talk | shop | menu | busy | end
+  let held = [];
   let menu = null;         // the menu with the ▶ cursor
   let advanceDialog = null, backAction = null, locked = false;
-  let transition = null, particles = [], pops = [], effects = [], tweens = [];
+  let transition = null, particles = [], pops = [], effects = [];
   let shake = 0, flashUntil = 0, now = 0, last = 0, spawnAcc = 0, fireworkAt = 0;
+  let enemies = [], shots = [], bombs = [], pickups = [], waves = [];
+  let boss = null, bossKey = null, doorArmed = true, cut = new Set(), bannerUntil = 0;
+  const P = { attack: null, chargeStart: 0, charged: false, attackHeld: false, inv: 0, kb: null, walk: 0, moving: false };
   const npcDir = {};
   const cam = { x: 0, y: 0 };
 
   const rand = (a, b) => a + Math.random() * (b - a);
+  const randInt = (a, b) => Math.floor(rand(a, b + 1));
   const pick = (list) => list[Math.floor(Math.random() * list.length)];
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const clamp = (v, lo2, hi) => Math.max(lo2, Math.min(hi, v));
+  const dist = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);
 
   // ================================================================ state
   function findChar(mapId, ch) {
@@ -53,38 +60,55 @@
     }
     return { x: 1, y: 1 };
   }
+  const tileCenter = (t) => ({ x: t.x * T + 8, y: t.y * T + 14 });
 
   function newState() {
-    const start = findChar("village", "@");
+    const start = tileCenter(findChar("village", "@"));
     return {
-      map: "village", x: start.x, y: start.y, dir: "down",
-      level: 1, xp: 0,
-      hp: START_STATS.hp, maxHp: START_STATS.hp, qi: START_STATS.qi, maxQi: START_STATS.qi,
-      atk: START_STATS.atk, def: START_STATS.def, gold: START_STATS.gold,
-      items: { bun: 2, tea: 1, firecracker: 0 }, weapon: null, armor: null, flags: {},
+      map: "village", x: start.x, y: start.y, dir: "up",
+      maxHp: START.hearts * 4, hp: START.hearts * 4, gold: START.gold,
+      items: { ...START.items }, weapon: START.weapon, armor: START.armor, flags: {},
+      entry: { map: "village", x: start.x, y: start.y },
     };
   }
-  const save = () => localStorage.setItem(SAVE_KEY, JSON.stringify(S));
+  const save = () => { if (S) localStorage.setItem(SAVE_KEY, JSON.stringify(S)); };
   function loadSave() { try { return JSON.parse(localStorage.getItem(SAVE_KEY)); } catch { return null; } }
-  const attackPower = () => S.atk + (S.weapon ? GEAR[S.weapon].power : 0);
-  const defensePower = () => S.def + (S.armor ? GEAR[S.armor].power : 0);
+  const swordPower = () => GEAR[S.weapon].power;
+  const guard = () => (S.armor ? GEAR[S.armor].guard : 0);
 
   // ================================================================ map helpers
   const map = () => MAPS[S.map];
   const charAt = (x, y) => (map().rows[y] || "")[x];
   function personAt(x, y) {
-    const p = map().people[charAt(x, y)];
-    return !p || (p.hideWhen && S.flags[p.hideWhen]) ? null : p;
+    const ch = charAt(x, y), p = map().people[ch];
+    if (!p || (p.hideWhen && S.flags[p.hideWhen])) return null;
+    if (bossKey === S.map + ":" + ch) return null; // the boss left its spot to fight
+    return p;
   }
   function tileAt(x, y) {
     const ch = charAt(x, y);
     if (ch === undefined) return null;
     if (/[0-9]/.test(ch)) return TILES[":"];
     if (ch === "@" || map().people[ch]) return TILES["."];
+    if (TILES[ch] && TILES[ch].wild && cut.has(x + "," + y)) return TILES["."];
     return TILES[ch] || TILES["."];
   }
-  const blocked = (x, y) => { const t = tileAt(x, y); return !t || t.solid || !!personAt(x, y); };
-
+  // Can something stand on this tile? Monsters also stay off doors.
+  function solidTile(tx, ty, monster) {
+    const t = tileAt(tx, ty);
+    if (!t || t.solid || personAt(tx, ty)) return true;
+    return monster && /[0-9]/.test(charAt(tx, ty));
+  }
+  // A box with its bottom-middle at (x, y): hw = half width, hh = height
+  function boxSolid(x, y, hw, hh, monster) {
+    const xs = [], ys = [];
+    for (let px = x - hw; px < x + hw; px += 8) xs.push(px);
+    xs.push(x + hw - 0.01);
+    for (let py = y - hh; py < y; py += 8) ys.push(py);
+    ys.push(y - 0.01);
+    for (const px of xs) for (const py of ys) if (solidTile(Math.floor(px / T), Math.floor(py / T), monster)) return true;
+    return false;
+  }
   // ================================================================ building a map's picture
   const PATH = "#c9a46c", PATH_D = "#a6824f", PATH_L = "#dcbb86";
   const worlds = {};
@@ -193,12 +217,12 @@
       if (ch === "@" || m.people[ch]) return base;
       return ch;
     };
-    const under = (k) => (k === null ? null : "TBRHLX".includes(k) ? base : k);
+    const under = (k) => (k === null ? null : "TBRHLX$".includes(k) ? base : k);
     const ground = mk(W * T, H * T), g = ground.getContext("2d");
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       paintTile(g, under(kind(x, y)), x, y, m, (dx, dy) => under(kind(x + dx, y + dy)));
     }
-    const objects = [], lights = [], people = [], wild = [], water = [];
+    const objects = [], lights = [], people = [], wild = [], water = [], chests = [];
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       const k = kind(x, y), px = x * T, py = y * T, v = hash(x, y, 5);
       if (k === "T") {
@@ -222,6 +246,7 @@
         objects.push({ img: cached("house", housePix), x: px - 6, y: py - 14, sort: py + 31 });
         lights.push({ x: px + 4, y: py + 16, r: 20, color: "255,200,100", seed: v }, { x: px + 28, y: py + 16, r: 20, color: "255,200,100", seed: v + 3 });
       }
+      if (k === "$") { pixelShadow(g, px + 8, py + 14, 7); chests.push({ x, y }); }
       if (TILES[k] && TILES[k].wild) wild.push({ x, y, k });
       if (k === "~") water.push({ x, y });
       const ch = (m.rows[y] || "")[x];
@@ -230,93 +255,11 @@
         if (m.people[ch].light) lights.push({ x: px + 8, y: py + 10, r: 60, color: "255,140,50", seed: v, person: m.people[ch] });
       }
     }
-    return (worlds[id] = { W, H, ground, objects, lights, people, wild, water });
+    return (worlds[id] = { W, H, ground, objects, lights, people, wild, water, chests, base });
   }
 
-  // ================================================================ drawing the world
-  function drawWorld() {
-    const m = map(), wc = world(S.map);
-    let wx = S.x * T, wy = S.y * T, frame = 0;
-    if (moving) {
-      const t = Math.min(1, (now - moving.start) / STEP_MS);
-      wx = (moving.fx + (S.x - moving.fx) * t) * T;
-      wy = (moving.fy + (S.y - moving.fy) * t) * T;
-      frame = t < 0.6 ? (stepCount % 2 ? 1 : 2) : 0;
-    }
-    wx = Math.round(wx); wy = Math.round(wy);
-    cam.x = wc.W * T <= LW ? Math.round((wc.W * T - LW) / 2) : clamp(wx + 8 - LW / 2, 0, wc.W * T - LW);
-    cam.y = wc.H * T <= LH ? Math.round((wc.H * T - LH) / 2) : clamp(wy + 8 - LH / 2, 0, wc.H * T - LH);
 
-    lg.imageSmoothingEnabled = false;
-    lg.fillStyle = "#08070d";
-    lg.fillRect(0, 0, LW, LH);
-    lg.drawImage(wc.ground, -cam.x, -cam.y);
-
-    const inView = (x, y, pad = 48) => x > cam.x - pad && x < cam.x + LW + pad && y > cam.y - pad && y < cam.y + LH + pad;
-    for (const w of wc.water) {
-      const ph = Math.floor(now / 450 + hash(w.x, w.y, 3) * 10);
-      if (hash(w.x, w.y, ph) < 0.35 && inView(w.x * T, w.y * T, 16)) {
-        lg.fillStyle = "#cfeaff";
-        lg.fillRect(w.x * T + Math.floor(hash(w.x, w.y, ph + 1) * 11) - cam.x, w.y * T + 3 + Math.floor(hash(w.x, w.y, ph + 2) * 10) - cam.y, 3, 1);
-      }
-    }
-
-    const list = [];
-    for (const o of wc.objects) if (inView(o.x, o.y)) list.push(o);
-    for (const w of wc.wild) {
-      if (!inView(w.x * T, w.y * T, 16)) continue;
-      for (let i = 0; i < 3; i++) {
-        const tx = w.x * T + 2 + Math.floor(hash(w.x, w.y, 90 + i) * 12), ty = w.y * T + 5 + Math.floor(hash(w.x, w.y, 95 + i) * 10);
-        list.push({ sort: ty, draw: () => tuft(tx, ty, w.k) });
-      }
-    }
-    for (const q of wc.people) {
-      const p = q.p;
-      if (p.hideWhen && S.flags[p.hideWhen]) continue;
-      const px = q.x * T, py = q.y * T;
-      if (!inView(px, py)) continue;
-      list.push({
-        sort: py + 15,
-        draw: () => {
-          if (p.sprite === "nian") {
-            pixelShadow(lg, px + 8 - cam.x, py + 15 - cam.y, 16);
-            lg.drawImage(monsterCanvas("nian"), px + 8 - 23 - cam.x, py + 16 - 42 - cam.y, 46, 42);
-          } else if (p.sprite === "cat") {
-            pixelShadow(lg, px + 8 - cam.x, py + 15 - cam.y, 5);
-            lg.drawImage(cached("cat" + (Math.floor(now / 700) % 2), () => catPix(Math.floor(now / 700) % 2)), px - cam.x, py - cam.y);
-          } else {
-            pixelShadow(lg, px + 8 - cam.x, py + 15 - cam.y, 5);
-            lg.drawImage(personCanvas(p.look, npcDir[q.key] || "down", 0, q.key), px - cam.x, py - 8 - cam.y);
-          }
-        },
-      });
-    }
-    list.push({
-      sort: wy + 15.5,
-      draw: () => {
-        pixelShadow(lg, wx + 8 - cam.x, wy + 15 - cam.y, 5);
-        lg.drawImage(personCanvas(HERO.look, S.dir, frame, "hero"), wx - cam.x, wy - 8 - cam.y);
-        const t = tileAt(S.x, S.y);
-        if (t && t.wild) for (let i = 0; i < 4; i++) tuft(wx + 3 + i * 3, wy + 16, charAt(S.x, S.y));
-      },
-    });
-    list.sort((a, b) => a.sort - b.sort);
-    for (const o of list) o.draw ? o.draw() : lg.drawImage(o.img, o.x - cam.x, o.y - cam.y);
-
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(lo, 0, 0, view.width, view.height);
-
-    const lights = [];
-    for (const L of wc.lights) {
-      if (L.person && L.person.hideWhen && S.flags[L.person.hideWhen]) continue;
-      const x = L.x - cam.x, y = L.y - cam.y;
-      if (x < -80 || y < -80 || x > LW + 80 || y > LH + 80) continue;
-      const flick = 1 + 0.06 * Math.sin(now / 130 + L.seed * 7) + 0.03 * Math.sin(now / 41 + L.seed);
-      lights.push({ x, y, r: L.r * flick, color: L.color });
-    }
-    lights.push({ x: wx + 8 - cam.x, y: wy + 6 - cam.y, r: m.mood.playerLight, color: "255,235,200", glow: 0.06 });
-    drawLighting(m.mood.ambient, lights);
-  }
+  // ================================================================ grass, lights, particles & effects
 
   function tuft(tx, ty, k) {
     const sway = Math.round(Math.sin(now / 520 + tx * 0.21 + ty * 0.37) * 0.9);
@@ -358,8 +301,15 @@
   }
 
   // ================================================================ particles & effects
+  // Particles live in world pixels; on the title and ending screens the "camera" is at 0, 0.
+  const off = () => (!S || mode === "title" || mode === "end" ? { x: 0, y: 0 } : cam);
   const PARTICLE_RATE = { petals: 0.012, fireflies: 0.006, snow: 0.05, motes: 0.005 };
   function spawnParticle(kind) {
+    const o = off(), n = particles.length;
+    spawnParticle0(kind);
+    for (let i = n; i < particles.length; i++) { particles[i].x += o.x; particles[i].y += o.y; }
+  }
+  function spawnParticle0(kind) {
     if (kind === "petals") particles.push({ x: rand(0, LW + 60), y: -4, vx: rand(-0.025, -0.01), vy: rand(0.012, 0.025), life: 14000, color: pick(["#ffb3c7", "#ffd6e2", "#ff8fb1"]), size: 1, sway: true });
     else if (kind === "fireflies") particles.push({ x: rand(0, LW), y: rand(0, LH), vx: rand(-0.01, 0.01), vy: rand(-0.01, 0.01), life: rand(4000, 7000), color: "#e4ff8a", size: 1, glow: "200,255,120", pulse: rand(0, 6) });
     else if (kind === "snow") particles.push({ x: rand(-20, LW + 40), y: -4, vx: rand(-0.012, -0.004), vy: rand(0.02, 0.04), life: 10000, color: "#ffffff", size: Math.random() < 0.25 ? 2 : 1, sway: true });
@@ -391,14 +341,16 @@
         Sound.play("boom");
       }
     }
-    particles = particles.filter((p) => p.life > 0 && p.y < LH + 10 && p.x > -60 && p.x < LW + 60);
+    const o = off();
+    particles = particles.filter((p) => p.life > 0 && p.y - o.y < LH + 10 && p.x - o.x > -60 && p.x - o.x < LW + 60);
   }
   function drawParticles() {
+    const o = off();
     for (const p of particles) {
       let a = Math.min(1, p.life / 500);
       if (p.pulse !== undefined) a *= 0.45 + 0.55 * Math.sin(now / 300 + p.pulse);
       if (a <= 0) continue;
-      const x = Math.round(p.x) * SC, y = Math.round(p.y) * SC;
+      const x = Math.round(p.x - o.x) * SC, y = Math.round(p.y - o.y) * SC;
       if (p.glow) {
         ctx.globalCompositeOperation = "lighter";
         const r = 7 * SC;
@@ -421,6 +373,7 @@
     pops = pops.filter((p) => now - p.born < 1100);
     ctx.textAlign = "center";
     ctx.lineJoin = "round";
+    const o = off();
     for (const p of pops) {
       const t = (now - p.born) / 1100;
       const bounce = t < 0.15 ? Math.sin((t / 0.15) * Math.PI) * 10 : 0;
@@ -428,7 +381,7 @@
       ctx.font = `bold ${p.size}px Georgia, serif`;
       ctx.lineWidth = p.size / 6;
       ctx.strokeStyle = "#140c1c";
-      const x = p.x * SC, y = p.y * SC - t * 90 - bounce;
+      const x = (p.x - o.x) * SC, y = (p.y - o.y) * SC - t * 90 - bounce;
       ctx.strokeText(p.text, x, y);
       ctx.fillStyle = p.color;
       ctx.fillText(p.text, x, y);
@@ -440,38 +393,947 @@
   function ringEffect(x, y, color) { effects.push({ kind: "ring", x, y, color, born: now }); }
   function drawEffects() {
     effects = effects.filter((e) => now - e.born < 420);
+    const o = off();
     for (const e of effects) {
       const t = (now - e.born) / 420;
       ctx.globalAlpha = 1 - t;
       if (e.kind === "slash") {
         ctx.strokeStyle = "#ffffff";
         ctx.lineWidth = 10 * (1 - t) + 2;
-        const L = 26 * SC, cx = e.x * SC, cy = e.y * SC, k = Math.min(1, t * 3);
+        const L = 26 * SC, cx = (e.x - o.x) * SC, cy = (e.y - o.y) * SC, k = Math.min(1, t * 3);
         ctx.beginPath(); ctx.moveTo(cx - L / 2, cy - L / 2); ctx.lineTo(cx - L / 2 + L * k, cy - L / 2 + L * k); ctx.stroke();
         ctx.beginPath(); ctx.moveTo(cx + L / 2, cy - L / 2); ctx.lineTo(cx + L / 2 - L * k, cy - L / 2 + L * k); ctx.stroke();
       } else if (e.kind === "ring") {
         ctx.strokeStyle = e.color;
         ctx.lineWidth = 8;
-        ctx.beginPath(); ctx.arc(e.x * SC, e.y * SC, (8 + t * 40) * SC, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.arc((e.x - o.x) * SC, (e.y - o.y) * SC, (8 + t * 40) * SC, 0, Math.PI * 2); ctx.stroke();
       }
     }
     ctx.globalAlpha = 1;
   }
 
-  function tween(obj, key, to, ms) {
-    return new Promise((res) => tweens.push({ obj, key, from: obj[key], to, start: now, ms, res }));
+
+  // ================================================================ moving things around
+  // Moves e by (dx, dy) unless a wall is in the way. Jin also slides around corners.
+  function move(e, dx, dy, hw, hh, monster, assist) {
+    let hitX = false, hitY = false;
+    if (dx) {
+      if (!boxSolid(e.x + dx, e.y, hw, hh, monster)) e.x += dx;
+      else {
+        hitX = true;
+        if (assist && !dy) for (let off = 1; off <= 6; off++) {
+          if (!boxSolid(e.x + dx, e.y - off, hw, hh, monster)) { e.y -= Math.min(Math.abs(dx), 1); break; }
+          if (!boxSolid(e.x + dx, e.y + off, hw, hh, monster)) { e.y += Math.min(Math.abs(dx), 1); break; }
+        }
+      }
+    }
+    if (dy) {
+      if (!boxSolid(e.x, e.y + dy, hw, hh, monster)) e.y += dy;
+      else {
+        hitY = true;
+        if (assist && !dx) for (let off = 1; off <= 6; off++) {
+          if (!boxSolid(e.x - off, e.y + dy, hw, hh, monster)) { e.x -= Math.min(Math.abs(dy), 1); break; }
+          if (!boxSolid(e.x + off, e.y + dy, hw, hh, monster)) { e.x += Math.min(Math.abs(dy), 1); break; }
+        }
+      }
+    }
+    return hitX || hitY;
   }
-  function updateTweens() {
-    tweens = tweens.filter((tw) => {
-      const t = Math.min(1, (now - tw.start) / tw.ms);
-      const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-      tw.obj[tw.key] = tw.from + (tw.to - tw.from) * e;
-      if (t >= 1) { tw.res(); return false; }
-      return true;
-    });
+  function keepInMap(e) {
+    const wc = world(S.map);
+    e.x = clamp(e.x, T + 4, wc.W * T - T - 4);
+    e.y = clamp(e.y, T + 8, wc.H * T - T);
   }
 
-  // ================================================================ title, battle & ending scenes
+  // ================================================================ cutting grass
+  function cutGrass(tx, ty) {
+    const ch = charAt(tx, ty), t = TILES[ch];
+    if (!t || !t.wild || t.rocky || cut.has(tx + "," + ty)) return;
+    cut.add(tx + "," + ty);
+    const wc = world(S.map), m = map();
+    paintTile(wc.ground.getContext("2d"), wc.base, tx, ty, m, () => null);
+    burst(tx * T + 8, ty * T + 10, ["#2f6a24", "#7cc35a", "#5a9a3c"], 10, 0.06, 0.0003, 500);
+    const r = Math.random();
+    if (r < 0.1 && S.hp < S.maxHp) drop("heart", tx * T + 8, ty * T + 12);
+    else if (r < 0.22) drop("coin", tx * T + 8, ty * T + 12, 1);
+  }
+
+  // ================================================================ pickups
+  function drop(kind, x, y, value = 0) {
+    pickups.push({ kind, x, y, value, born: now, z: 0, vz: 70 });
+  }
+  function updatePickups(dt) {
+    for (const p of pickups) {
+      if (p.vz) { p.z += p.vz * dt; p.vz -= 320 * dt; if (p.z <= 0) { p.z = 0; p.vz = 0; } }
+      if (p.kind !== "peach" && now - p.born > 10000) p.gone = true;
+      if (dist(p.x, p.y, S.x, S.y - 4) < 11) collect(p);
+    }
+    pickups = pickups.filter((p) => !p.gone);
+  }
+  function collect(p) {
+    p.gone = true;
+    if (p.kind === "coin") { S.gold += p.value; Sound.play("coin"); pop(p.x, p.y - 10, `+${p.value}`, "#ffd86b", 30); }
+    else if (p.kind === "heart") { S.hp = Math.min(S.maxHp, S.hp + 4); Sound.play("heal"); }
+    else if (p.kind === "firecracker") { S.items.firecracker = (S.items.firecracker || 0) + 1; Sound.play("coin"); pop(p.x, p.y - 10, "+1 🧨", "#ffb08a", 30); }
+    else if (p.kind === "peach") {
+      S.maxHp += 4; S.hp = S.maxHp;
+      Sound.play("level");
+      burst(S.x, S.y - 10, ["#ffb08a", "#ffffff", "#ffd34d"], 30, 0.07, -0.0001, 1200, 1, "255,200,150");
+      pop(S.x, S.y - 26, "+1 ❤️", "#ff8a8a", 40);
+      save();
+    }
+  }
+
+  // ================================================================ hurting & healing Jin
+  function hurtPlayer(dmg, fromX, fromY) {
+    if (now < P.inv || S.hp <= 0) return;
+    const d = Math.max(1, Math.round(dmg * (1 - guard())));
+    S.hp = Math.max(0, S.hp - d);
+    P.inv = now + HURT_MS;
+    const a = Math.atan2(S.y - fromY, S.x - fromX);
+    P.kb = { vx: Math.cos(a) * 170, vy: Math.sin(a) * 170, until: now + 160 };
+    P.attack = null; P.chargeStart = 0; P.charged = false;
+    Sound.play("hurt");
+    shake = Math.max(shake, 4);
+    burst(S.x, S.y - 8, ["#ff6b6b", "#ffffff"], 10, 0.08, 0.0003, 400);
+    if (S.hp <= 0) faint();
+  }
+
+  function eatBun() {
+    if (mode !== "play") return;
+    if (!S.items.bun) return showBanner("No buns left! Uncle Wang sells them.");
+    if (S.hp >= S.maxHp) return showBanner("You're not hungry. (Your hearts are full!)");
+    S.items.bun--;
+    S.hp = Math.min(S.maxHp, S.hp + ITEMS.bun.heal);
+    Sound.play("heal");
+    burst(S.x, S.y - 10, ["#9dffb0", "#ffffff"], 16, 0.05, -0.00008, 900);
+  }
+
+  function lightFirecracker() {
+    if (mode !== "play" || P.attack) return;
+    if (!S.items.firecracker) return showBanner("No firecrackers! Uncle Wang and the Monk sell them.");
+    if (bombs.length >= 2) return;
+    const [dx, dy] = DIRS[S.dir];
+    let x = S.x + dx * 12, y = S.y + dy * 12;
+    if (boxSolid(x, y, 3, 3)) { x = S.x; y = S.y; }
+    S.items.firecracker--;
+    bombs.push({ x, y, born: now });
+    Sound.play("fuse");
+  }
+  function explode(b) {
+    Sound.play("boom");
+    shake = Math.max(shake, 7);
+    flashUntil = now + 90;
+    burst(b.x, b.y - 6, ["#ff3b2f", "#ffd34d", "#ffffff"], 40, 0.14, 0.0002, 600, 2, "255,140,60");
+    effects.push({ kind: "ring", x: b.x, y: b.y - 6, color: "#ffd34d", born: now });
+    for (const e of enemies) if (dist(e.x, e.y - e.r, b.x, b.y - 6) < BLAST_R + e.r) hitEnemy(e, FIRECRACKER_DAMAGE, b.x, b.y, "boom");
+    for (let ty = -2; ty <= 2; ty++) for (let tx = -2; tx <= 2; tx++) {
+      const cx = Math.floor(b.x / T) + tx, cy = Math.floor((b.y - 4) / T) + ty;
+      if (dist(cx * T + 8, cy * T + 8, b.x, b.y - 4) < BLAST_R) cutGrass(cx, cy);
+    }
+  }
+  function updateBombs() {
+    for (const b of bombs) if (now - b.born > FUSE_MS) { b.done = true; explode(b); }
+    bombs = bombs.filter((b) => !b.done);
+  }
+
+  // ================================================================ Jin's sword
+  function attackDown() {
+    if (mode !== "play") return;
+    P.attackHeld = true;
+    if (P.attack || P.kb) return;
+    const [dx, dy] = DIRS[S.dir];
+    const fx = S.x + dx * 12, fy = S.y - 4 + dy * 12;
+    const tx = Math.floor(fx / T), ty = Math.floor(fy / T);
+    const p = personAt(tx, ty);
+    if (p) return talk(p, S.map + ":" + charAt(tx, ty));
+    if (charAt(tx, ty) === "$") return openChest(tx, ty);
+    P.attack = { kind: "swing", start: now, hits: new Set() };
+    P.chargeStart = 0;
+    P.charged = false;
+    Sound.play("swing");
+  }
+  function attackUp() {
+    P.attackHeld = false;
+    if (mode !== "play") return;
+    if (P.chargeStart && P.charged && !P.attack) {
+      P.attack = { kind: "spin", start: now, hits: new Set() };
+      Sound.play("spin");
+    }
+    P.chargeStart = 0;
+    P.charged = false;
+  }
+  function swordReach() {
+    const [dx, dy] = DIRS[S.dir];
+    if (P.attack.kind === "spin") return { x: S.x, y: S.y - 7, r: 25 };
+    return { x: S.x + dx * 11, y: S.y - 7 + dy * 11, r: 11 };
+  }
+  function updateAttack() {
+    const a = P.attack;
+    if (!a) {
+      if (P.chargeStart && !P.charged && now - P.chargeStart > CHARGE_MS) { P.charged = true; Sound.play("charged"); }
+      return;
+    }
+    const t = now - a.start, len = a.kind === "spin" ? SPIN_MS : SWING_MS;
+    if (t >= len) {
+      P.attack = null;
+      if (P.attackHeld && a.kind === "swing") P.chargeStart = now;
+      return;
+    }
+    if (a.kind === "swing" && (t < 30 || t > 190)) return;
+    const reach = swordReach(), power = swordPower() * (a.kind === "spin" ? SPIN_POWER : 1);
+    for (const e of enemies) {
+      if (a.hits.has(e) || e.dead) continue;
+      if (dist(reach.x, reach.y, e.x, e.y - e.r) < reach.r + e.r) { a.hits.add(e); hitEnemy(e, power, S.x, S.y, "sword"); }
+    }
+    for (const s of shots) if (!s.gone && dist(reach.x, reach.y, s.x, s.y) < reach.r + 4) {
+      s.gone = true;
+      Sound.play("clink");
+      burst(s.x, s.y, ["#ffffff", "#ffe9c0"], 8, 0.08, 0, 300);
+    }
+    if (!a.cutDone) {
+      a.cutDone = true;
+      if (a.kind === "spin") {
+        for (let ty = -1; ty <= 1; ty++) for (let tx = -1; tx <= 1; tx++) cutGrass(Math.floor(S.x / T) + tx, Math.floor((S.y - 4) / T) + ty);
+      } else cutGrass(Math.floor(reach.x / T), Math.floor((reach.y + 3) / T));
+    }
+  }
+
+  // ================================================================ the player
+  function updatePlayer(dt) {
+    if (P.kb) {
+      move(S, P.kb.vx * dt, P.kb.vy * dt, 5, 6);
+      if (now > P.kb.until) P.kb = null;
+      return;
+    }
+    let vx = 0, vy = 0;
+    for (const d of held) { vx += DIRS[d][0]; vy += DIRS[d][1]; }
+    const swinging = P.attack && P.attack.kind === "swing";
+    if (swinging || (!vx && !vy)) { P.moving = false; }
+    else {
+      const len = Math.hypot(vx, vy), speed = WALK_SPEED * (P.chargeStart ? 0.6 : P.attack ? 0.5 : 1);
+      // Keep facing the same way while powering up (so you can sidestep)
+      if (!P.chargeStart && !P.attack) {
+        const last2 = held[held.length - 1];
+        if (DIRS[last2][0] * vx + DIRS[last2][1] * vy > 0) S.dir = last2;
+      }
+      const bx = S.x, by = S.y;
+      move(S, (vx / len) * speed * dt, (vy / len) * speed * dt, 5, 6, false, true);
+      P.walk += Math.hypot(S.x - bx, S.y - by);
+      P.moving = S.x !== bx || S.y !== by;
+    }
+    // doors
+    const tx = Math.floor(S.x / T), ty = Math.floor((S.y - 2) / T), ch = charAt(tx, ty);
+    const onDoor = /[0-9]/.test(ch || "");
+    if (!onDoor) doorArmed = true;
+    else if (doorArmed && map().exits[ch]) {
+      if (boss) { if (now > bannerUntil) showBanner("You can't run from a boss fight!"); }
+      else changeMap(map().exits[ch], ch);
+    }
+    // bosses wake up when you get close
+    if (!boss) for (const q of world(S.map).people) {
+      const p = q.p;
+      if (!p.boss || (p.hideWhen && S.flags[p.hideWhen])) continue;
+      if (dist(S.x, S.y, q.x * T + 8, q.y * T + 14) < 60) { startBoss(q); break; }
+    }
+  }
+
+  // ================================================================ monsters
+  function spawnMonsters() {
+    enemies = []; shots = []; bombs = []; pickups = []; waves = [];
+    const m = map();
+    if (!m.spawn || !m.monsters.length) return;
+    const spots = world(S.map).wild.filter((w) => dist(w.x * T + 8, w.y * T + 14, S.x, S.y) > 110 && !boxSolid(w.x * T + 8, w.y * T + 14, 7, 6, true));
+    for (let i = 0; i < m.spawn && spots.length; i++) {
+      const s = spots.splice(Math.floor(Math.random() * spots.length), 1)[0];
+      addMonster(m.monsters[i % m.monsters.length], s.x * T + 8, s.y * T + 14);
+    }
+  }
+  function addMonster(id, x, y) {
+    const m = MONSTERS[id];
+    const e = {
+      id, m, x, y, hp: m.hp, r: Math.round((m.size || 24) * 0.36), st: "wander", until: now + rand(300, 1500),
+      vx: 0, vy: 0, face: 1, flash: 0, kb: null, z: 0, seed: rand(0, 1000), next: now + rand(1500, 3000), inv: 0, dir: "down",
+    };
+    enemies.push(e);
+    return e;
+  }
+
+  function hitEnemy(e, amount, fromX, fromY, kind) {
+    if (e.dead || now < e.inv) return;
+    const m = e.m;
+    if (m.ai === "floater" && ghostFaded(e)) return;
+    if (m.ai === "nian") {
+      if (kind === "boom") {
+        if (!e.dizzy) { e.st = "dizzy"; e.until = now + 2600; e.dizzy = true; showBanner("BOOM! The Nian is DIZZY! Hit it now!"); }
+      } else if (!e.dizzy) {
+        e.inv = now + 300;
+        Sound.play("clink");
+        pop(e.x, e.y - 50, "Too tough!", "#cfd6e6", 26);
+        burst(fromX + (e.x - fromX) * 0.5, e.y - 20, ["#ffffff", "#cfd6e6"], 6, 0.06, 0, 300);
+        amount = 1;
+      } else amount *= 2;
+      if (kind !== "boom") pushPlayerBack(e);
+    }
+    if (m.ai === "dad") {
+      const open = ["dizzy", "joke", "tired", "eat"].includes(e.st);
+      if (kind === "boom") {
+        if (!open) { e.st = "dizzy"; e.until = now + 1600; say1("WHOA! A firecracker?!"); }
+      } else if (!open) {
+        if (now < e.inv) return;
+        e.inv = now + 250;
+        Sound.play("clink");
+        pop(e.x, e.y - 30, "BLOCKED!", "#cfd6e6", 26);
+        pushPlayerBack(e);
+        return;
+      }
+      if (kind === "sword") pushPlayerBack(e);
+    }
+    if (m.tough && kind === "sword") amount = Math.max(1, Math.ceil(amount / 2));
+    if (m.tough && kind === "boom") amount *= 2;
+    e.hp -= amount;
+    e.flash = now + 110;
+    e.inv = now + (m.boss ? 350 : 180);
+    Sound.play("hit");
+    shake = Math.max(shake, m.boss ? 3 : 2);
+    burst(e.x, e.y - e.r, ["#ffffff", "#ffe9c0", "#ffd34d"], 8, 0.09, 0.0003, 400);
+    if (!m.boss) {
+      const a = Math.atan2(e.y - fromY, e.x - fromX);
+      e.kb = { vx: Math.cos(a) * 180, vy: Math.sin(a) * 180, until: now + 150 };
+    }
+    if (e.hp <= 0) killEnemy(e);
+  }
+  function pushPlayerBack(e) {
+    const a = Math.atan2(S.y - e.y, S.x - e.x);
+    P.kb = { vx: Math.cos(a) * 140, vy: Math.sin(a) * 140, until: now + 110 };
+  }
+
+  function killEnemy(e) {
+    e.dead = true;
+    const m = e.m;
+    if (m.boss) return bossDefeated(e);
+    Sound.play("poof");
+    burst(e.x, e.y - e.r, ["#ffffff", "#d8d0ff", "#a89cd8"], 22, 0.08, -0.00005, 700, 1, "220,210,255");
+    const g = randInt(m.gold[0], m.gold[1]);
+    drop("coin", e.x, e.y - 2, g);
+    const r = Math.random();
+    if (r < 0.28 && S.hp < S.maxHp) drop("heart", e.x + 6, e.y);
+    else if (r < 0.36) drop("firecracker", e.x + 6, e.y);
+  }
+
+  const ghostFaded = (e) => ((now + e.seed * 10) % 4200) > 2900;
+
+  function shoot(kind, x, y, tx, ty, speed, dmg, spread = 0) {
+    const a = Math.atan2(ty - y, tx - x) + spread;
+    shots.push({ kind, x, y, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed, dmg, born: now });
+    Sound.play("throw");
+  }
+
+  function chase(e, speed, dt, monster = true) {
+    const a = Math.atan2(S.y - e.y, S.x - e.x);
+    e.vx = Math.cos(a) * speed; e.vy = Math.sin(a) * speed;
+    return walkMonster(e, dt);
+  }
+  function walkMonster(e, dt) {
+    if (e.vx) e.face = e.vx < 0 ? -1 : 1;
+    if (e.m.fly) { e.x += e.vx * dt; e.y += e.vy * dt; keepInMap(e); return false; }
+    const hw = e.m.ai === "dad" ? 6 : e.m.boss ? 16 : Math.min(7, e.r), hh = e.m.boss ? 10 : 6;
+    return move(e, e.vx * dt, e.vy * dt, hw, hh, true);
+  }
+  function wander(e, dt, speed) {
+    if (now > e.until) {
+      const a = rand(0, Math.PI * 2), go = Math.random() < 0.7;
+      e.vx = go ? Math.cos(a) * speed : 0; e.vy = go ? Math.sin(a) * speed : 0;
+      e.until = now + rand(700, 1800);
+    }
+    if (walkMonster(e, dt)) e.until = 0;
+  }
+
+  function updateMonster(e, dt) {
+    const m = e.m, d = dist(e.x, e.y, S.x, S.y);
+    if (e.kb) {
+      e.vx = e.kb.vx; e.vy = e.kb.vy;
+      walkMonster(e, dt);
+      if (now > e.kb.until) { e.kb = null; e.vx = e.vy = 0; }
+      return;
+    }
+    if (!m.boss && d > 230) return; // far away monsters wait
+    const near = d < 120;
+    switch (m.ai) {
+      case "hopper": { // monkey: bouncy hops, throws bananas
+        if (now > e.until) {
+          const toward = near && Math.random() < 0.7, a = toward ? Math.atan2(S.y - e.y, S.x - e.x) + rand(-0.6, 0.6) : rand(0, Math.PI * 2);
+          e.vx = Math.cos(a) * m.speed * 1.8; e.vy = Math.sin(a) * m.speed * 1.8;
+          e.hopStart = now; e.until = now + rand(700, 1200);
+        }
+        const h = now - (e.hopStart || 0);
+        if (h < 320) { walkMonster(e, dt); e.z = Math.sin((h / 320) * Math.PI) * 6; } else e.z = 0;
+        if (m.throws && d < 110 && now > e.next) { shoot("banana", e.x, e.y - 8, S.x, S.y - 6, 85, m.dmg); e.next = now + rand(2600, 4200); }
+        break;
+      }
+      case "dasher": { // fox: waits, then dashes at you
+        if (e.st === "wander") { wander(e, dt, m.speed * 0.6); if (near && now > e.next) { e.st = "aim"; e.until = now + 450; } }
+        else if (e.st === "aim") { e.face = S.x < e.x ? -1 : 1; if (now > e.until) { const a = Math.atan2(S.y - e.y, S.x - e.x); e.vx = Math.cos(a) * 150; e.vy = Math.sin(a) * 150; e.st = "dash"; e.until = now + 450; } }
+        else if (e.st === "dash") { if (walkMonster(e, dt) || now > e.until) { e.st = "wander"; e.next = now + rand(900, 1700); e.until = 0; } }
+        break;
+      }
+      case "floater": { // ghost: drifts through walls toward you, fades in and out
+        if (d < 150) chase(e, m.speed, dt); else wander(e, dt, m.speed);
+        e.z = 3 + Math.sin(now / 300 + e.seed) * 2;
+        break;
+      }
+      case "jiangshi": { // stiff hops, straight lines only
+        if (now > e.until) {
+          let dx = 0, dy = 0;
+          if (near) { if (Math.abs(S.x - e.x) > Math.abs(S.y - e.y)) dx = Math.sign(S.x - e.x); else dy = Math.sign(S.y - e.y); }
+          else [dx, dy] = pick(Object.values(DIRS));
+          e.vx = dx * m.speed; e.vy = dy * m.speed;
+          e.hopStart = now; e.until = now + 650;
+        }
+        const h = now - (e.hopStart || 0);
+        if (h < 330) { walkMonster(e, dt); e.z = Math.sin((h / 330) * Math.PI) * 7; } else e.z = 0;
+        break;
+      }
+      case "swooper": { // eagle: circles, then dives
+        if (e.st === "wander") {
+          if (d < 150) {
+            e.ang = (e.ang ?? Math.atan2(e.y - S.y, e.x - S.x)) + dt * 1.3;
+            const gx = S.x + Math.cos(e.ang) * 55, gy = S.y + Math.sin(e.ang) * 40;
+            e.vx = clamp((gx - e.x) * 2, -80, 80); e.vy = clamp((gy - e.y) * 2, -80, 80);
+            walkMonster(e, dt);
+            if (now > e.next) { e.st = "dive"; const a = Math.atan2(S.y - e.y, S.x - e.x); e.vx = Math.cos(a) * 150; e.vy = Math.sin(a) * 150; e.until = now + 600; }
+          } else wander(e, dt, m.speed);
+          e.z = 14;
+        } else { walkMonster(e, dt); e.z = Math.max(2, e.z - dt * 40); if (now > e.until) { e.st = "wander"; e.next = now + rand(1800, 3000); } }
+        break;
+      }
+      case "charger": { // panda: walks over, then charges in a straight line
+        if (e.st === "wander") {
+          if (near) chase(e, m.speed, dt); else wander(e, dt, m.speed);
+          const lined = Math.abs(S.x - e.x) < 10 || Math.abs(S.y - e.y) < 10;
+          if (near && lined && now > e.next) { e.st = "windup"; e.until = now + 550; }
+        } else if (e.st === "windup") {
+          if (now > e.until) {
+            const horiz = Math.abs(S.x - e.x) > Math.abs(S.y - e.y);
+            e.vx = horiz ? Math.sign(S.x - e.x) * 140 : 0; e.vy = horiz ? 0 : Math.sign(S.y - e.y) * 140;
+            e.st = "charge"; e.until = now + 900;
+          }
+        } else if (e.st === "charge") {
+          if (walkMonster(e, dt)) { e.st = "dizzy"; e.until = now + 1100; shake = 3; Sound.play("hit"); }
+          else if (now > e.until) { e.st = "wander"; e.next = now + 1500; }
+        } else if (e.st === "dizzy" && now > e.until) { e.st = "wander"; e.next = now + 1500; }
+        break;
+      }
+      case "walker": { // stone guardian: slow and steady
+        if (d < 140) chase(e, m.speed, dt); else wander(e, dt, m.speed);
+        break;
+      }
+      case "shooter": { // little dragon: keeps away, spits fire
+        if (d < 170) {
+          const a = Math.atan2(S.y - e.y, S.x - e.x), want = d > 95 ? 1 : d < 60 ? -1 : 0, side = Math.sin(now / 900 + e.seed) > 0 ? 1 : -1;
+          e.vx = Math.cos(a) * m.speed * want - Math.sin(a) * m.speed * 0.6 * side;
+          e.vy = Math.sin(a) * m.speed * want + Math.cos(a) * m.speed * 0.6 * side;
+          walkMonster(e, dt);
+          e.face = S.x < e.x ? -1 : 1;
+          if (now > e.next) { shoot("fire", e.x, e.y - 12, S.x, S.y - 6, 80, m.dmg); e.next = now + rand(2000, 2800); }
+        } else wander(e, dt, m.speed);
+        e.z = 8 + Math.sin(now / 250 + e.seed) * 2;
+        break;
+      }
+      case "nian": updateNian(e, dt, d); break;
+      case "dad": updateDad(e, dt, d); break;
+    }
+    // touching a monster hurts
+    if (e.st !== "dizzy" && !(m.ai === "floater" && ghostFaded(e)) && !(m.ai === "dad" && e.st !== "dash")) {
+      const reach = m.boss ? e.r * 0.8 : e.r * 0.75;
+      if (dist(e.x, e.y - e.r, S.x, S.y - 7) < reach + 5) hurtPlayer(m.dmg, e.x, e.y);
+    }
+  }
+
+  function updateShots(dt) {
+    for (const s of shots) {
+      s.x += s.vx * dt; s.y += s.vy * dt;
+      if (now - s.born > 3500) s.gone = true;
+      if (s.kind !== "fire" && solidTile(Math.floor(s.x / T), Math.floor(s.y / T))) s.gone = true;
+      if (!s.gone && dist(s.x, s.y, S.x, S.y - 7) < 7) { s.gone = true; hurtPlayer(s.dmg, s.x - s.vx, s.y - s.vy); }
+    }
+    shots = shots.filter((s) => !s.gone);
+    for (const w of waves) {
+      const t = (now - w.born) / w.ms, r = w.maxR * Math.min(1, t);
+      const d = dist(S.x, S.y - 7, w.x, w.y);
+      if (!w.hit && t <= 1 && Math.abs(d - r) < 9) { w.hit = true; hurtPlayer(w.dmg, w.x, w.y); }
+      if (t > 1.2) w.gone = true;
+    }
+    waves = waves.filter((w) => !w.gone);
+  }
+
+  // ================================================================ bosses
+  async function startBoss(q) {
+    const p = q.p;
+    mode = "busy";
+    held = [];
+    P.attack = null; P.chargeStart = 0; P.attackHeld = false;
+    Sound.play("encounter");
+    await say(p.lines, p);
+    const m = MONSTERS[p.boss];
+    bossKey = q.key;
+    enemies = []; // the other monsters run off when a boss wakes up
+    shots = [];
+    boss = addMonster(p.boss, q.x * T + 8, q.y * T + 15);
+    boss.st = "walk"; boss.until = now + 1200; boss.r = m.ai === "dad" ? 7 : 20;
+    boss.home = { x: boss.x, y: boss.y };
+    Sound.music("boss");
+    mode = "play";
+    if (m.ai === "nian") showBanner(S.items.firecracker ? "Light a firecracker (X) and let the Nian walk into it!" : "You need firecrackers! Watch for some on the ground...", 4500);
+    else showBanner("Dad blocks your hits! Wait for him to be dizzy, tired, or laughing.", 4500);
+  }
+
+  function updateNian(e, dt, d) {
+    e.dizzy = e.st === "dizzy";
+    if (e.st === "walk") {
+      chase(e, e.m.speed, dt);
+      if (now > e.until) {
+        if (Math.random() < 0.6 || d > 90) { e.st = "stomp"; e.until = now + 750; Sound.play("hit"); }
+        else { e.st = "rear"; e.until = now + 850; }
+      }
+    } else if (e.st === "stomp") {
+      e.face = S.x < e.x ? -1 : 1;
+      if (Math.floor(now / 120) % 2) shake = Math.max(shake, 1.5);
+      if (now > e.until) {
+        const a = Math.atan2(S.y - e.y, S.x - e.x);
+        e.vx = Math.cos(a) * 165; e.vy = Math.sin(a) * 165;
+        e.st = "charge"; e.until = now + 1100;
+        Sound.play("roar");
+      }
+    } else if (e.st === "charge") {
+      if (walkMonster(e, dt)) { e.st = "rest"; e.until = now + 800; shake = 6; Sound.play("hit"); burst(e.x, e.y - 10, ["#c9a46c", "#ffffff"], 18, 0.08, 0.0003, 600); }
+      else if (now > e.until) { e.st = "rest"; e.until = now + 500; }
+    } else if (e.st === "rear") {
+      e.z = Math.min(6, (1 - (e.until - now) / 850) * 8);
+      if (now > e.until) {
+        e.z = 0;
+        Sound.play("roar");
+        shake = 6;
+        waves.push({ x: e.x, y: e.y - 14, born: now, ms: 650, maxR: 85, dmg: 4, color: "255,120,80" });
+        e.st = "rest"; e.until = now + 700;
+      }
+    } else if (e.st === "rest") {
+      if (now > e.until) { e.st = "walk"; e.until = now + rand(1400, 2400); }
+    } else if (e.st === "dizzy") {
+      if (now > e.until) { e.st = "walk"; e.dizzy = false; e.until = now + 1200; }
+    }
+    // Run out of firecrackers? Villagers toss more into the clearing.
+    if (!S.items.firecracker && !bombs.length && !pickups.some((p) => p.kind === "firecracker") && now > (e.supply || 0)) {
+      e.supply = now + 5000;
+      const h = e.home;
+      drop("firecracker", h.x + rand(-80, 80), h.y - rand(20, 50));
+      showBanner("Someone tossed a firecracker into the clearing!");
+    }
+  }
+
+  function updateDad(e, dt, d) {
+    const angry = e.hp < e.m.hp * 0.5, quick = angry ? 0.75 : 1;
+    const faceToPlayer = () => {
+      const dx = S.x - e.x, dy = S.y - e.y;
+      e.dir = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? "left" : "right") : (dy < 0 ? "up" : "down");
+    };
+    if (e.m.healOnce && !e.healed && angry && ["walk", "tired"].includes(e.st)) {
+      e.healed = true;
+      e.st = "eat"; e.until = now + 1600;
+      showBanner(e.m.healOnce.text, 3500);
+      Sound.play("heal");
+      e.hp = Math.min(e.m.hp, e.hp + e.m.healOnce.amount);
+      burst(e.x, e.y - 14, ["#9dffb0", "#ffffff"], 20, 0.05, -0.00008, 1000);
+      return;
+    }
+    switch (e.st) {
+      case "walk": {
+        faceToPlayer();
+        if (d > 46) chase(e, e.m.speed * (angry ? 1.3 : 1), dt); else { e.vx = e.vy = 0; }
+        e.moving = d > 46;
+        if (now > e.until) {
+          const r = Math.random();
+          if (now - (e.lastJoke || 0) > 12000 && r < 0.18) {
+            e.st = "joke"; e.until = now + 3000; e.lastJoke = now;
+            showBanner(pick(DAD_JOKES), 3000);
+          } else if (r < 0.55) { e.st = "throw"; e.until = now + 450 * quick; }
+          else if (r < 0.85) { e.st = "aim"; e.until = now + 650 * quick; say1("HIIII-YAH!"); }
+          else { e.st = "lecture"; e.until = now + 700 * quick; showBanner("Dad begins... THE LECTURE OF DOOM 📢 about cleaning your room!", 2500); }
+        }
+        break;
+      }
+      case "throw": {
+        faceToPlayer();
+        if (now > e.until) {
+          const n = angry ? 5 : 3;
+          for (let i = 0; i < n; i++) shoot("slipper", e.x, e.y - 14, S.x, S.y - 6, 115, 3, (i - (n - 1) / 2) * 0.28);
+          e.st = "tired"; e.until = now + 1200;
+        }
+        break;
+      }
+      case "aim": {
+        faceToPlayer();
+        if (now > e.until) {
+          const a = Math.atan2(S.y - e.y, S.x - e.x);
+          e.vx = Math.cos(a) * 210; e.vy = Math.sin(a) * 210;
+          e.st = "dash"; e.until = now + 700;
+        }
+        break;
+      }
+      case "dash": {
+        e.moving = true;
+        if (walkMonster(e, dt)) { e.st = "dizzy"; e.until = now + 2200; shake = 6; Sound.play("hit"); pop(e.x, e.y - 30, "BONK!", "#ffd34d", 30); }
+        else if (now > e.until) { e.st = "dizzy"; e.until = now + 1500; }
+        break;
+      }
+      case "lecture": {
+        if (now > e.until) {
+          Sound.play("roar");
+          for (let i = 0; i < 2; i++) waves.push({ x: e.x, y: e.y - 12, born: now + i * 450, ms: 800, maxR: 95, dmg: 3, color: "255,220,120" });
+          e.st = "tired"; e.until = now + 1500;
+        }
+        break;
+      }
+      case "joke": {
+        if (Math.floor(now / 400) % 2 && !e.laughPop) { e.laughPop = true; pop(e.x, e.y - 30, "HA HA HA!", "#ffd34d", 26); }
+        if (Math.floor(now / 400) % 2 === 0) e.laughPop = false;
+        if (now > e.until) { e.st = "walk"; e.until = now + rand(800, 1500); }
+        break;
+      }
+      case "tired": case "dizzy": case "eat":
+        e.moving = false;
+        if (now > e.until) { e.st = "walk"; e.until = now + rand(900, 1700) * quick; }
+        break;
+    }
+    e.dizzy = e.st === "dizzy";
+  }
+
+  async function bossDefeated(e) {
+    const m = e.m;
+    mode = "busy";
+    held = [];
+    P.attack = null; P.chargeStart = 0;
+    shots = []; waves = []; bombs = [];
+    Sound.music("victory");
+    Sound.play("win");
+    flashUntil = now + 300;
+    for (let i = 0; i < 6; i++) setTimeout(() => burst(e.x + rand(-20, 20), e.y - rand(5, 40), ["#ffffff", "#ffe9c0", "#ffd34d", "#ff5a4a"], 24, 0.12, 0.0001, 900, 1, "255,200,120"), i * 160);
+    await wait(1200);
+    S.flags[m.flag] = true;
+    enemies = enemies.filter((x) => x !== e);
+    boss = null;
+    bossKey = null;
+    if (m.drop === "peach") { S.maxHp += 4; S.hp = S.maxHp; Sound.play("level"); }
+    else S.hp = S.maxHp;
+    save();
+    if (m.winLines) await say(m.winLines);
+    Sound.music(map().music);
+    if (m.final) return showEnding();
+    mode = "play";
+  }
+
+  // ================================================================ fainting
+  async function faint() {
+    const wasBoss = boss;
+    mode = "busy";
+    held = [];
+    P.attack = null; P.chargeStart = 0; P.kb = null;
+    Sound.music(null);
+    Sound.play("lose");
+    await wait(900);
+    await wipe(false, 500);
+    boss = null;
+    bossKey = null;
+    S.hp = S.maxHp;
+    S.map = S.entry.map; S.x = S.entry.x; S.y = S.entry.y;
+    enterMap();
+    Sound.music(map().music);
+    await wipe(true, 500);
+    if (wasBoss && wasBoss.m.loseLines) await say(wasBoss.m.loseLines, { name: wasBoss.m.name, monster: wasBoss.id, look: wasBoss.m.ai === "dad" ? MAPS.palace.people.d.look : null });
+    await say([`${HERO.name} fainted... and woke up back at the path. Your hearts are full again!`]);
+    mode = "play";
+  }
+
+  // ================================================================ chests
+  function openChest(tx, ty) {
+    const flag = `chest:${S.map}:${tx},${ty}`;
+    if (S.flags[flag]) return showBanner("It's empty.");
+    const c = map().chest || { gold: 10 };
+    S.flags[flag] = true;
+    Sound.play("chest");
+    burst(tx * T + 8, ty * T + 6, ["#ffd34d", "#ffffff"], 20, 0.06, -0.0001, 900, 1, "255,220,120");
+    let msg;
+    if (c.peach) { S.maxHp += 4; S.hp = S.maxHp; msg = "You found a Longevity Peach 寿桃 🍑! You got an extra heart ❤️!"; }
+    else if (c.gold) { S.gold += c.gold; msg = `You found ${c.gold} gold coins! 💰`; }
+    else if (c.item) { S.items[c.item] = (S.items[c.item] || 0) + c.count; msg = `You found ${c.count} × ${ITEMS[c.item].emoji} ${ITEMS[c.item].name}!`; }
+    save();
+    say([msg]);
+  }
+
+  // ================================================================ drawing the world
+  function pixLine(x0, y0, x1, y1, color) {
+    lg.fillStyle = color;
+    const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) | 0;
+    for (let i = 0; i <= n; i++) {
+      const t = n ? i / n : 0;
+      lg.fillRect(Math.round(x0 + (x1 - x0) * t), Math.round(y0 + (y1 - y0) * t), 1, 1);
+    }
+  }
+  const BLADE = { stick: ["#8fbf5a", "#5a8a32"], sword: ["#eef2f8", "#9aa3b2"], jade: ["#8ff0c4", "#2e9e6a"] };
+  const DIR_ANGLE = { right: 0, down: Math.PI / 2, left: Math.PI, up: -Math.PI / 2 };
+
+  function swordAngle() {
+    const base = DIR_ANGLE[S.dir];
+    if (P.attack) {
+      const t = (now - P.attack.start) / (P.attack.kind === "spin" ? SPIN_MS : SWING_MS);
+      return P.attack.kind === "spin" ? base + t * Math.PI * 2 : base - 1.2 + Math.min(1, t * 1.6) * 2.4;
+    }
+    if (P.chargeStart) return base;
+    return null;
+  }
+  function drawSword(hx, hy) {
+    const a = swordAngle();
+    if (a === null) return;
+    const [c1, c2] = BLADE[S.weapon] || BLADE.stick, L = S.weapon === "jade" ? 13 : 11;
+    const ex = hx + Math.cos(a) * L, ey = hy + Math.sin(a) * L;
+    pixLine(hx + Math.cos(a) * 2, hy + Math.sin(a) * 2 + 1, ex, ey + 1, c2);
+    pixLine(hx + Math.cos(a) * 2, hy + Math.sin(a) * 2, ex, ey, c1);
+    lg.fillStyle = "#6b4226";
+    lg.fillRect(Math.round(hx) - 1, Math.round(hy) - 1, 2, 2);
+    if (P.charged && Math.floor(now / 80) % 2) {
+      lg.fillStyle = "#ffffff";
+      lg.fillRect(Math.round(ex) - 1, Math.round(ey), 3, 1); lg.fillRect(Math.round(ex), Math.round(ey) - 1, 1, 3);
+    }
+  }
+
+  function heroFrame() {
+    if (P.attack) return 1;
+    return P.moving ? (Math.floor(P.walk / 7) % 2 ? 1 : 2) : 0;
+  }
+
+  function drawMonster(e) {
+    const m = e.m;
+    let img, x, y;
+    const blink = e.flash > now;
+    let alpha = 1;
+    if (m.ai === "dad") {
+      const frame = e.moving ? (Math.floor(now / 140) % 2 ? 1 : 2) : 0;
+      img = personCanvas(MAPS.palace.people.d.look, e.dir || "down", frame, "dadboss");
+      x = Math.round(e.x - img.width / 2); y = Math.round(e.y - img.height);
+      if (e.st === "aim" || e.st === "throw") x += Math.round(rand(-1, 1));
+      pixelShadow(lg, e.x - cam.x, e.y - 1 - cam.y, 5);
+    } else {
+      img = smallMonster(e.id, m.size, e.face < 0);
+      x = Math.round(e.x - img.width / 2); y = Math.round(e.y - img.height - (e.z || 0));
+      if (["windup", "stomp", "aim"].includes(e.st)) x += Math.round(rand(-1, 1));
+      pixelShadow(lg, e.x - cam.x, e.y - 1 - cam.y, Math.max(4, img.width * 0.3));
+      if (m.ai === "floater") alpha = ghostFaded(e) ? 0.22 : 0.9;
+    }
+    lg.globalAlpha = alpha;
+    lg.drawImage(img, x - cam.x, y - cam.y);
+    if (blink) { lg.globalAlpha = 0.85; lg.drawImage(whiteVersion(img), x - cam.x, y - cam.y); }
+    if ((m.boss && (e.st === "stomp" || e.st === "aim")) && Math.floor(now / 100) % 2) { lg.globalAlpha = 0.35; lg.drawImage(whiteVersion(img), x - cam.x, y - cam.y); }
+    lg.globalAlpha = 1;
+    if (e.st === "dizzy") {
+      for (let i = 0; i < 3; i++) {
+        const a = now / 250 + i * 2.1, sx = Math.round(e.x + Math.cos(a) * (e.r * 0.7)) - cam.x, sy = Math.round(y + 2 + Math.sin(a) * 2) - cam.y;
+        lg.fillStyle = "#ffe066";
+        lg.fillRect(sx - 1, sy, 3, 1); lg.fillRect(sx, sy - 1, 1, 3);
+      }
+    }
+  }
+
+  function drawShot(s) {
+    const x = Math.round(s.x - cam.x), y = Math.round(s.y - cam.y);
+    if (s.kind === "fire") {
+      lg.fillStyle = "#ff5a1f"; lg.fillRect(x - 2, y - 2, 5, 5);
+      lg.fillStyle = "#ffe066"; lg.fillRect(x - 1, y - 1, 3, 3);
+      return;
+    }
+    const img = icon(s.kind === "banana" ? "banana" : "slipper");
+    lg.save();
+    lg.translate(x, y);
+    lg.rotate(Math.floor(now / 70) * (Math.PI / 2));
+    lg.drawImage(img, -Math.floor(img.width / 2), -Math.floor(img.height / 2));
+    lg.restore();
+  }
+
+  function drawWorld() {
+    const m = map(), wc = world(S.map);
+    const wx = Math.round(S.x), wy = Math.round(S.y);
+    const tcx = wc.W * T <= LW ? Math.round((wc.W * T - LW) / 2) : clamp(wx - LW / 2, 0, wc.W * T - LW);
+    const tcy = wc.H * T <= LH ? Math.round((wc.H * T - LH) / 2) : clamp(wy - 8 - LH / 2, 0, wc.H * T - LH);
+    cam.x = Math.round(tcx); cam.y = Math.round(tcy);
+
+    lg.imageSmoothingEnabled = false;
+    lg.fillStyle = "#08070d";
+    lg.fillRect(0, 0, LW, LH);
+    lg.drawImage(wc.ground, -cam.x, -cam.y);
+
+    const inView = (x, y, pad = 48) => x > cam.x - pad && x < cam.x + LW + pad && y > cam.y - pad && y < cam.y + LH + pad;
+    for (const w of wc.water) {
+      const ph = Math.floor(now / 450 + hash(w.x, w.y, 3) * 10);
+      if (hash(w.x, w.y, ph) < 0.35 && inView(w.x * T, w.y * T, 16)) {
+        lg.fillStyle = "#cfeaff";
+        lg.fillRect(w.x * T + Math.floor(hash(w.x, w.y, ph + 1) * 11) - cam.x, w.y * T + 3 + Math.floor(hash(w.x, w.y, ph + 2) * 10) - cam.y, 3, 1);
+      }
+    }
+    // things lying on the ground go under everything
+    for (const b of bombs) {
+      const x = Math.round(b.x - cam.x), y = Math.round(b.y - cam.y), img = icon("firecracker");
+      const left = FUSE_MS - (now - b.born);
+      lg.drawImage(img, x - 4, y - 12);
+      if (left < 400 && Math.floor(now / 60) % 2) { lg.globalAlpha = 0.7; lg.drawImage(whiteVersion(img), x - 4, y - 12); lg.globalAlpha = 1; }
+      lg.fillStyle = Math.floor(now / 50) % 2 ? "#ffe066" : "#ff7a1f";
+      lg.fillRect(x + 2 + Math.round(rand(-1, 1)), y - 13 + Math.round(rand(-1, 1)), 1, 1);
+    }
+    for (const p of pickups) {
+      if (p.kind !== "peach" && now - p.born > 8000 && Math.floor(now / 90) % 2) continue;
+      const img = p.kind === "coin" ? icon("coin", p.value >= 5) : p.kind === "heart" ? icon("heart", 4) : icon(p.kind);
+      const bob = p.kind === "peach" ? Math.round(Math.sin(now / 300) * 1.5) : 0;
+      pixelShadow(lg, p.x - cam.x, p.y - cam.y, 3);
+      lg.drawImage(img, Math.round(p.x - img.width / 2 - cam.x), Math.round(p.y - img.height - p.z + bob - cam.y));
+    }
+
+    const list = [];
+    for (const o of wc.objects) if (inView(o.x, o.y)) list.push(o);
+    for (const w of wc.wild) {
+      if (!inView(w.x * T, w.y * T, 16) || cut.has(w.x + "," + w.y)) continue;
+      for (let i = 0; i < 3; i++) {
+        const tx = w.x * T + 2 + Math.floor(hash(w.x, w.y, 90 + i) * 12), ty = w.y * T + 5 + Math.floor(hash(w.x, w.y, 95 + i) * 10);
+        list.push({ sort: ty, draw: () => tuft(tx, ty, w.k) });
+      }
+    }
+    for (const c of wc.chests) {
+      const open = S.flags[`chest:${S.map}:${c.x},${c.y}`];
+      list.push({ sort: c.y * T + 14, draw: () => lg.drawImage(icon("chest", !!open), c.x * T - cam.x, c.y * T + 1 - cam.y) });
+    }
+    for (const q of wc.people) {
+      const p = q.p;
+      if ((p.hideWhen && S.flags[p.hideWhen]) || bossKey === q.key) continue;
+      const px = q.x * T, py = q.y * T;
+      if (!inView(px, py)) continue;
+      list.push({
+        sort: py + 15,
+        draw: () => {
+          if (p.sprite === "nian") {
+            const img = smallMonster("nian", 60, false), breathe = Math.round(Math.sin(now / 600));
+            pixelShadow(lg, px + 8 - cam.x, py + 15 - cam.y, 18);
+            lg.drawImage(img, Math.round(px + 8 - img.width / 2 - cam.x), py + 16 - img.height - cam.y + breathe);
+            if (Math.floor(now / 900) % 3 === 0) { lg.fillStyle = "#ffffff"; lg.fillRect(px + 22 - cam.x, py - 30 - cam.y - (Math.floor(now / 300) % 3), 2, 1); }
+          } else if (p.sprite === "cat") {
+            pixelShadow(lg, px + 8 - cam.x, py + 15 - cam.y, 5);
+            lg.drawImage(cached("cat" + (Math.floor(now / 700) % 2), () => catPix(Math.floor(now / 700) % 2)), px - cam.x, py - cam.y);
+          } else if (p.boss === "dad") {
+            pixelShadow(lg, px + 8 - cam.x, py + 15 - cam.y, 5);
+            lg.drawImage(personCanvas(p.look, "down", 0, "dadboss"), px - cam.x, py - 8 - cam.y);
+          } else {
+            pixelShadow(lg, px + 8 - cam.x, py + 15 - cam.y, 5);
+            lg.drawImage(personCanvas(p.look, npcDir[q.key] || "down", 0, q.key), px - cam.x, py - 8 - cam.y);
+          }
+        },
+      });
+    }
+    for (const e of enemies) if (!e.dead && inView(e.x, e.y)) list.push({ sort: e.y, draw: () => drawMonster(e) });
+    for (const s of shots) list.push({ sort: s.y + 6, draw: () => drawShot(s) });
+    list.push({
+      sort: wy + 0.5,
+      draw: () => {
+        const hx = wx - cam.x, hy = wy - cam.y;
+        const behind = S.dir === "up" || (P.attack && P.attack.kind === "spin" && Math.sin(swordAngle()) < 0);
+        if (behind) drawSword(hx + DIRS[S.dir][0] * 3, hy - 9);
+        pixelShadow(lg, hx, hy - 1, 5);
+        if (!(now < P.inv && Math.floor(now / 70) % 2)) lg.drawImage(personCanvas(HERO.look, S.dir, heroFrame(), "hero"), hx - 8, hy - 24);
+        if (!behind) drawSword(hx + DIRS[S.dir][0] * 3, hy - 9);
+        const t = tileAt(Math.floor(S.x / T), Math.floor((S.y - 2) / T));
+        if (t && t.wild && !t.rocky) for (let i = 0; i < 4; i++) tuft(wx - 5 + i * 3, wy + 1, ",");
+      },
+    });
+    list.sort((a, b) => a.sort - b.sort);
+    for (const o of list) o.draw ? o.draw() : lg.drawImage(o.img, o.x - cam.x, o.y - cam.y);
+
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(lo, 0, 0, view.width, view.height);
+
+    const lights = [];
+    for (const L of wc.lights) {
+      if (L.person && L.person.hideWhen && S.flags[L.person.hideWhen]) continue;
+      const x = L.x - cam.x, y = L.y - cam.y;
+      if (x < -80 || y < -80 || x > LW + 80 || y > LH + 80) continue;
+      const flick = 1 + 0.06 * Math.sin(now / 130 + L.seed * 7) + 0.03 * Math.sin(now / 41 + L.seed);
+      lights.push({ x, y, r: L.r * flick, color: L.color });
+    }
+    lights.push({ x: wx - cam.x, y: wy - 10 - cam.y, r: m.mood.playerLight, color: "255,235,200", glow: 0.06 });
+    for (const s of shots) if (s.kind === "fire") lights.push({ x: s.x - cam.x, y: s.y - cam.y, r: 22, color: "255,120,40", glow: 0.4 });
+    for (const b of bombs) lights.push({ x: b.x - cam.x, y: b.y - 12 - cam.y, r: 14, color: "255,180,80", glow: 0.3 });
+    for (const e of enemies) if (e.id === "ghost") lights.push({ x: e.x - cam.x, y: e.y - 12 - cam.y, r: 18, color: "255,140,60", glow: ghostFaded(e) ? 0.05 : 0.2 });
+    for (const fx of effects) if (fx.kind === "ring" && now - fx.born < 250) lights.push({ x: fx.x - cam.x, y: fx.y - cam.y, r: 70, color: "255,170,80", glow: 0.5 });
+    drawLighting(m.mood.ambient, lights);
+
+    // sword trails & shockwaves (bright, on top of the lighting)
+    if (P.attack) {
+      const t = (now - P.attack.start) / (P.attack.kind === "spin" ? SPIN_MS : SWING_MS), a = swordAngle();
+      const cx = (wx - cam.x) * SC, cy = (wy - 9 - cam.y) * SC, R = (P.attack.kind === "spin" ? 16 : 14) * SC;
+      ctx.strokeStyle = `rgba(255,255,255,${0.55 * (1 - t)})`;
+      ctx.lineWidth = 3 * SC;
+      ctx.beginPath();
+      ctx.arc(cx, cy, R, a - (P.attack.kind === "spin" ? 2.6 : 1.1), a);
+      ctx.stroke();
+    }
+    for (const w of waves) {
+      const t = (now - w.born) / w.ms;
+      if (t < 0 || t > 1) continue;
+      ctx.strokeStyle = `rgba(${w.color},${0.8 * (1 - t)})`;
+      ctx.lineWidth = 4 * SC;
+      ctx.beginPath();
+      ctx.arc((w.x - cam.x) * SC, (w.y - cam.y) * SC, w.maxR * t * SC, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  // ================================================================ heads-up display (drawn on the canvas)
+  function drawHud() {
+    if (!S || mode === "title" || mode === "end") return;
+    ctx.imageSmoothingEnabled = false;
+    const k = 3, hearts = S.maxHp / 4;
+    for (let i = 0; i < hearts; i++) {
+      const left = clamp(S.hp - i * 4, 0, 4), kind = left >= 4 ? 4 : left >= 1 ? 2 : 0;
+      ctx.drawImage(icon("heart", kind), 14 + i * 30, 14, 9 * k, 8 * k);
+    }
+    ctx.font = "bold 26px Georgia, serif";
+    ctx.textAlign = "left";
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = "#140c1c";
+    let x = 14;
+    const y = 76;
+    for (const [img, w, h, n] of [[icon("coin", false), 8, 8, S.gold], [icon("firecracker"), 8, 12, S.items.firecracker || 0], [icon("bun"), 10, 8, S.items.bun || 0]]) {
+      ctx.drawImage(img, x, y - h * k + 6, w * k, h * k);
+      const s = String(n);
+      ctx.strokeText(s, x + w * k + 6, y);
+      ctx.fillStyle = "#fff4d6";
+      ctx.fillText(s, x + w * k + 6, y);
+      x += w * k + 22 + ctx.measureText(s).width;
+    }
+    if (boss) {
+      const W = 520, X = (view.width - W) / 2, Y = view.height - 44;
+      ctx.textAlign = "center";
+      ctx.font = "bold 24px Georgia, serif";
+      ctx.strokeText(boss.m.name, view.width / 2, Y - 10);
+      ctx.fillStyle = "#ffe7a6";
+      ctx.fillText(boss.m.name, view.width / 2, Y - 10);
+      ctx.fillStyle = "rgba(10,8,26,0.85)";
+      ctx.fillRect(X - 4, Y - 4, W + 8, 26);
+      ctx.fillStyle = "#3a2430";
+      ctx.fillRect(X, Y, W, 18);
+      ctx.fillStyle = boss.dizzy || ["dizzy", "joke", "tired", "eat"].includes(boss.st) ? "#ffd34d" : "#e8312a";
+      ctx.fillRect(X, Y, W * Math.max(0, boss.hp / boss.m.hp), 18);
+      ctx.strokeStyle = "#d9b45a"; ctx.lineWidth = 2;
+      ctx.strokeRect(X - 4, Y - 4, W + 8, 26);
+    }
+  }
+
+  // ================================================================ title & ending scenes
   function drawScene(kind) {
     lg.imageSmoothingEnabled = false;
     lg.drawImage(battleBackground(kind), 0, 0);
@@ -480,63 +1342,31 @@
     drawLighting("rgba(20,10,40,0.35)", [{ x: 160, y: 120, r: 160 }]);
   }
 
-  function battleLights() {
-    const list = [{ x: HERO_X, y: GROUND_Y - 20, r: 70 }, { x: B.foeX, y: GROUND_Y - 30, r: 90 }];
-    if (B.bg === "forest") list.push({ x: 250, y: 34, r: 70, color: "200,220,255", glow: 0.25 });
-    if (B.bg === "village") for (let x = 14; x < 320; x += 26) list.push({ x: x + 2, y: 69 + Math.round(Math.sin(x / 50) * 6), r: 18, color: "255,120,60", glow: 0.3 });
-    if (B.bg === "palace") for (let i = 0; i < 6; i++) list.push({ x: 14 + i * 58 + 9, y: 45, r: 36, color: "255,140,60", glow: 0.3 });
-    return list;
-  }
-
-  function drawBattle() {
-    lg.imageSmoothingEnabled = false;
-    lg.drawImage(battleBackground(B.bg), 0, 0);
-    const fimg = monsterCanvas(B.id);
-    let bob = 0;
-    if (B.id === "ghost" || B.id === "eagle" || B.id === "dragonling") bob = Math.round(Math.sin(now / 320) * 2.5);
-    if (B.id === "jiangshi") bob = -Math.round(Math.abs(Math.sin(now / 260)) * 5);
-    const fx = Math.round(B.foeX - fimg.width / 2), fy = GROUND_Y - fimg.height + bob;
-    pixelShadow(lg, B.foeX, GROUND_Y - 1, fimg.width * 0.32);
-    lg.globalAlpha = B.foeAlpha;
-    lg.drawImage(fimg, fx, fy);
-    if (now < B.foeFlash) { lg.globalAlpha = 0.85; lg.drawImage(whiteVersion(fimg), fx, fy); }
-    lg.globalAlpha = 1;
-    if (B.broken) {
-      for (let i = 0; i < 3; i++) {
-        const a = now / 300 + i * 2.1, sx = Math.round(B.foeX + Math.cos(a) * 16), sy = Math.round(fy - 4 + Math.sin(a) * 3);
-        lg.fillStyle = "#ffe066";
-        lg.fillRect(sx - 1, sy, 3, 1); lg.fillRect(sx, sy - 1, 1, 3);
-      }
-    }
-    const himg = personCanvas(HERO.look, "left", B.heroFrame, "hero");
-    const hx = Math.round(B.heroX - 16), hy = GROUND_Y - 48;
-    pixelShadow(lg, B.heroX, GROUND_Y - 1, 11);
-    lg.drawImage(himg, hx, hy, 32, 48);
-    if (now < B.heroFlash) { lg.globalAlpha = 0.8; lg.drawImage(whiteVersion(himg), hx, hy, 32, 48); lg.globalAlpha = 1; }
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(lo, 0, 0, view.width, view.height);
-    const mood = MAPS[B.mapId].mood;
-    drawLighting(mood.ambient.replace(/[\d.]+\)$/, (a) => `${(parseFloat(a) * 0.6).toFixed(2)})`), battleLights());
-  }
-  const foeTop = () => GROUND_Y - monsterCanvas(B.id).height;
-  const foeMid = () => GROUND_Y - monsterCanvas(B.id).height / 2;
-
   // ================================================================ main loop
+  function update(dt) {
+    updatePlayer(dt);
+    if (mode !== "play") return;
+    updateAttack();
+    for (const e of enemies) if (!e.dead) updateMonster(e, dt);
+    enemies = enemies.filter((e) => !e.dead || e === boss);
+    updateShots(dt);
+    updateBombs();
+    updatePickups(dt);
+  }
+
   function loop(t) {
-    const dt = Math.min(50, t - (last || t));
+    const dtMs = Math.min(50, t - (last || t));
     last = t;
     now = t;
-    updateTweens();
-    if (moving && now - moving.start >= STEP_MS) { moving = null; arrived(); }
-    if (mode === "walk" && !moving && held.length) tryStep(held[held.length - 1]);
+    if (mode === "play" && S) update(dtMs / 1000);
+    if (bannerUntil && now > bannerUntil) { $("banner").hidden = true; bannerUntil = 0; }
 
     let moodKind = null;
     if (mode === "title" || mode === "end") {
       moodKind = "petals";
       if (now > fireworkAt) { firework(); fireworkAt = now + rand(500, 1300); }
-    } else if (B) moodKind = MAPS[B.mapId].mood.particles;
-    else if (S) moodKind = map().mood.particles;
-    updateParticles(dt, moodKind);
+    } else if (S) moodKind = map().mood.particles;
+    updateParticles(dtMs, moodKind);
 
     shake *= 0.88;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -545,15 +1375,15 @@
     ctx.translate(Math.round(rand(-1, 1) * shake) * SC, Math.round(rand(-1, 1) * shake) * SC);
     if (mode === "title") drawScene("village");
     else if (mode === "end") drawScene("palace");
-    else if (B) drawBattle();
     else if (S) drawWorld();
     drawParticles();
     drawEffects();
     drawPops();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(vignette, 0, 0);
+    drawHud();
     if (now < flashUntil) {
-      ctx.fillStyle = `rgba(255,255,255,${(flashUntil - now) / 200})`;
+      ctx.fillStyle = `rgba(255,255,255,${(flashUntil - now) / 300})`;
       ctx.fillRect(0, 0, view.width, view.height);
     }
     if (transition) {
@@ -574,28 +1404,15 @@
     await wait(ms);
   }
 
-  // ================================================================ walking
-  function tryStep(dir) {
-    S.dir = dir;
-    const [dx, dy] = DIRS[dir];
-    if (blocked(S.x + dx, S.y + dy)) return;
-    moving = { fx: S.x, fy: S.y, start: now };
-    stepCount++;
-    S.x += dx;
-    S.y += dy;
-  }
-
-  function arrived() {
-    const ch = charAt(S.x, S.y);
-    const exitTo = map().exits[ch];
-    if (exitTo) return changeMap(exitTo, ch);
-    if (tileAt(S.x, S.y).wild && map().monsters.length) {
-      stepsSinceFight++;
-      if (stepsSinceFight > 3 && Math.random() < ENCOUNTER_CHANCE) {
-        stepsSinceFight = 0;
-        startBattle(pick(map().monsters));
-      }
-    }
+  // ================================================================ changing maps
+  function enterMap() {
+    if (cut.size) delete worlds[S.map];
+    cut = new Set();
+    for (const k of Object.keys(worlds)) if (k !== S.map) delete worlds[k];
+    doorArmed = false;
+    particles = [];
+    P.kb = null; P.attack = null; P.chargeStart = 0;
+    spawnMonsters();
   }
 
   async function changeMap(to, door) {
@@ -603,17 +1420,21 @@
     held = [];
     Sound.play("door");
     await wipe(false, 300);
+    const from = S.map;
     S.map = to;
-    const p = findChar(to, door);
-    S.x = p.x;
-    S.y = p.y;
-    stepsSinceFight = 0;
-    particles = [];
+    const t = findChar(to, door), wc = world(to);
+    // step one tile in from the edge of the map
+    let ix = 0, iy = 0;
+    if (t.y === 0) iy = 1; else if (t.y === wc.H - 1) iy = -1; else if (t.x === 0) ix = 1; else if (t.x === wc.W - 1) ix = -1;
+    const p = tileCenter({ x: t.x + ix, y: t.y + iy });
+    S.x = p.x; S.y = p.y;
+    S.dir = iy > 0 ? "down" : iy < 0 ? "up" : ix > 0 ? "right" : ix < 0 ? "left" : S.dir;
+    S.entry = { map: to, x: S.x, y: S.y };
+    if (from !== to) enterMap();
     save();
     Sound.music(map().music);
-    updateHud();
     await wipe(true, 300);
-    mode = "walk";
+    mode = "play";
     toast(map().name);
   }
 
@@ -625,15 +1446,12 @@
     void t.offsetWidth;
     t.classList.add("show");
   }
-
-  function updateHud() {
-    if (!S) return;
-    $("hud").innerHTML =
-      `<b>${HERO.name}</b> <span class="lv">Lv ${S.level}</span>` +
-      `<span class="stat hp">HP <b>${S.hp}</b>/${S.maxHp}</span>` +
-      `<span class="stat qi">Qi <b>${S.qi}</b>/${S.maxQi}</span>` +
-      `<span class="stat gold">${S.gold} G</span>`;
+  function showBanner(msg, ms = 2500) {
+    $("banner").textContent = msg;
+    $("banner").hidden = false;
+    bannerUntil = now + ms;
   }
+  function say1(text) { showBanner(text, 1600); }
 
   function choices(boxId, list) {
     const box = $(boxId);
@@ -695,6 +1513,9 @@
       const prev = mode;
       mode = "talk";
       held = [];
+      P.attackHeld = false;
+      $("banner").hidden = true;
+      bannerUntil = 0;
       let i = 0, shown = 0, full = "", typing = null;
       $("dialog").hidden = false;
       $("dialog-name").textContent = who ? who.name : "";
@@ -726,12 +1547,14 @@
 
   // ================================================================ talking
   async function talk(p, key) {
+    if (p.boss) {
+      const q = world(S.map).people.find((x) => x.key === key);
+      if (q) return startBoss(q);
+    }
     npcDir[key] = OPPOSITE[S.dir];
     const lines = p.after && S.flags[p.after.flag] ? p.after.lines : p.lines;
     if (p.action === "heal") {
       S.hp = S.maxHp;
-      S.qi = S.maxQi;
-      updateHud();
       Sound.play("heal");
     }
     await say(lines, p);
@@ -744,13 +1567,6 @@
     }
     save();
     if (p.action === "shop") openShop(p);
-    if (p.battle) startBattle(p.battle);
-  }
-
-  function interact() {
-    const [dx, dy] = DIRS[S.dir];
-    const p = personAt(S.x + dx, S.y + dy);
-    if (p) talk(p, S.map + ":" + charAt(S.x + dx, S.y + dy));
   }
 
   // ================================================================ shop
@@ -780,18 +1596,18 @@
           },
         };
       }
-      const g = GEAR[id];
-      const current = S[g.slot] ? GEAR[S[g.slot]].power : 0;
-      const stat = g.slot === "weapon" ? "Attack" : "Defense";
-      const owned = S[g.slot] === id, worse = !owned && current >= g.power;
+      const g = GEAR[id], weapon = g.slot === "weapon";
+      const value = (x) => (x ? (weapon ? GEAR[x].power : GEAR[x].guard) : 0);
+      const owned = S[g.slot] === id, worse = !owned && value(S[g.slot]) >= value(id);
+      const what = weapon ? `Hits for ${g.power}` : `You get hurt ${Math.round(g.guard * 100)}% less`;
       return {
-        label: `${g.emoji} ${g.name}<span class="cost">${g.price} G</span><span class="about">+${g.power} ${stat}${owned ? " · equipped" : worse ? " · you have better" : ""}</span>`,
+        label: `${g.emoji} ${g.name}<span class="cost">${g.price} G</span><span class="about">${what}${owned ? " · equipped" : worse ? " · you have better" : ""}</span>`,
         disabled: owned || worse || S.gold < g.price,
         fn: () => {
           S.gold -= g.price;
           S[g.slot] = id;
           Sound.play("buy");
-          $("shop-msg").textContent = `You equipped the ${g.name}! ${stat} is now ${g.slot === "weapon" ? attackPower() : defensePower()}.`;
+          $("shop-msg").textContent = `You equipped the ${g.name}!`;
           renderShop(p);
         },
       };
@@ -799,40 +1615,41 @@
     list.push({ label: "Leave", fn: closeShop });
     choices("shop-choices", list);
     if (!list[keep].disabled) { menu.index = keep; markSel(); }
-    updateHud();
   }
   function closeShop() {
     $("shop").hidden = true;
     backAction = null;
     menu = null;
-    mode = "walk";
+    mode = "play";
     save();
   }
 
   // ================================================================ menu
   function openMenu() {
     mode = "menu";
+    held = [];
     backAction = closeMenu;
     drawPortrait($("menu-portrait"), { name: "hero", look: HERO.look });
-    const weapon = S.weapon ? `${GEAR[S.weapon].emoji} ${GEAR[S.weapon].name}` : "Bare fists";
-    const armor = S.armor ? `${GEAR[S.armor].emoji} ${GEAR[S.armor].name}` : "Pajamas";
+    const w = GEAR[S.weapon], a = S.armor ? GEAR[S.armor] : null;
     const items = Object.entries(S.items).filter(([, n]) => n > 0)
       .map(([id, n]) => `<li>${ITEMS[id].emoji} ${ITEMS[id].name} × ${n}</li>`).join("") || "<li>Nothing yet</li>";
-    const skills = SKILLS.filter((s) => S.level >= s.level)
-      .map((s) => `<li>${s.type ? ATTACK_TYPES[s.type].icon : "🍃"} ${s.name} <span class="about">(${s.qi} Qi)</span></li>`).join("");
     $("menu-body").innerHTML = `
-      <h2>${HERO.name} <span class="lv">Lv ${S.level}</span></h2>
+      <h2>${HERO.name}</h2>
       <div class="stats">
-        <div><span>HP</span><b>${S.hp} / ${S.maxHp}</b></div>
-        <div><span>Qi</span><b>${S.qi} / ${S.maxQi}</b></div>
-        <div><span>Attack</span><b>${attackPower()}</b></div>
-        <div><span>Defense</span><b>${defensePower()}</b></div>
-        <div><span>XP</span><b>${S.xp} / ${xpToNextLevel(S.level)}</b></div>
+        <div><span>Hearts</span><b>${(S.hp / 4).toFixed(S.hp % 4 ? 2 : 0).replace(/0$/, "")} / ${S.maxHp / 4}</b></div>
         <div><span>Gold</span><b>${S.gold} G</b></div>
+        <div><span>Weapon</span><b>${w.emoji} ${w.name}</b></div>
+        <div><span>Armor</span><b>${a ? `${a.emoji} ${a.name}` : "Pajamas"}</b></div>
       </div>
-      <p><b>Weapon:</b> ${weapon} &nbsp; <b>Armor:</b> ${armor}</p>
-      <div class="cols"><div><b>Kung Fu</b><ul>${skills}</ul></div><div><b>Bag</b><ul>${items}</ul></div></div>
-      <p class="about">Your game saves by itself.</p>`;
+      <div class="cols"><div><b>Bag</b><ul>${items}</ul></div>
+      <div><b>Controls</b><ul class="keys">
+        <li><kbd>Arrows</kbd> / <kbd>WASD</kbd> move</li>
+        <li><kbd>Space</kbd> swing &amp; talk</li>
+        <li>Hold <kbd>Space</kbd>, let go: spin!</li>
+        <li><kbd>X</kbd> firecracker 🧨</li>
+        <li><kbd>C</kbd> eat a bun 🥟</li>
+      </ul></div></div>
+      <p class="about">Your game saves by itself whenever you change areas.</p>`;
     choices("menu-choices", [
       { label: "Back to the game", fn: closeMenu },
       { label: "Start over", fn: () => { if (confirm("Start a brand new game? Your progress will be erased.")) { closeMenu(); newGame(); } } },
@@ -843,365 +1660,7 @@
     $("menu").hidden = true;
     backAction = null;
     menu = null;
-    mode = "walk";
-  }
-
-  // ================================================================ battle
-  function banner(msg) {
-    $("banner").textContent = msg;
-    $("banner").hidden = false;
-  }
-
-  function updateBattleUI() {
-    const m = B.m;
-    $("foe-name").textContent = m.name;
-    $("foe-hp").style.width = `${Math.max(0, (B.hp / m.hp) * 100)}%`;
-    $("foe-shield").textContent = B.broken ? "!" : B.shield;
-    $("foe-shield").classList.toggle("broken", B.broken);
-    $("foe-weak").innerHTML = m.weak.map((t) => (B.revealed[t]
-      ? `<span class="weak" title="${ATTACK_TYPES[t].name}">${ATTACK_TYPES[t].icon}</span>`
-      : `<span class="weak unknown">?</span>`)).join("");
-    $("hero-name").innerHTML = `${HERO.name} <span class="lv">Lv ${S.level}</span>`;
-    $("hero-hp").style.width = `${(S.hp / S.maxHp) * 100}%`;
-    $("hero-hp-text").textContent = `${S.hp} / ${S.maxHp}`;
-    $("hero-qi").style.width = `${(S.qi / S.maxQi) * 100}%`;
-    $("hero-qi-text").textContent = `${S.qi} / ${S.maxQi}`;
-    updateHud();
-  }
-
-  function showBattleUI(on) {
-    ["foe-panel", "hero-panel", "banner"].forEach((id) => ($(id).hidden = !on));
-    $("commands").hidden = true;
-    $("hud").hidden = on;
-  }
-
-  async function startBattle(id) {
-    const m = MONSTERS[id];
-    mode = "busy";
-    held = [];
-    Sound.play("encounter");
-    Sound.music(m.boss ? "boss" : "battle");
-    await wipe(false, 450);
-    B = {
-      id, m, mapId: S.map, hp: m.hp, shield: m.shield, broken: false, stun: 0, revealed: {}, healed: false,
-      bg: map().battleBg, foeX: FOE_X, heroX: HERO_X, heroFrame: 0, foeFlash: 0, heroFlash: 0, foeAlpha: 1,
-    };
-    particles = [];
-    showBattleUI(true);
-    updateBattleUI();
-    banner(m.boss ? `${m.name} wants to fight!` : `A wild ${m.name} appears!`);
-    mode = "battle";
-    await wipe(true, 450);
-    battleMenu();
-  }
-
-  function battleMenu() {
-    locked = false;
-    backAction = null;
-    $("commands").hidden = false;
-    choices("commands", [
-      { label: `Attack <span class="tag">${ATTACK_TYPES.strike.icon}</span>`, fn: () => act(doAttack) },
-      { label: "Kung Fu", fn: kungFuMenu },
-      { label: "Items", fn: itemMenu },
-      { label: "Run", fn: () => act(doRun), disabled: B.m.boss },
-    ]);
-  }
-
-  function kungFuMenu() {
-    backAction = battleMenu;
-    const list = SKILLS.filter((s) => S.level >= s.level).map((s) => ({
-      label: `${s.type ? ATTACK_TYPES[s.type].icon : "🍃"} ${s.name}<span class="cost">${s.qi} Qi</span><span class="about">${s.about}</span>`,
-      disabled: S.qi < s.qi,
-      fn: () => act(() => doSkill(s)),
-    }));
-    list.push({ label: "Back", fn: battleMenu });
-    choices("commands", list);
-  }
-
-  function itemMenu() {
-    backAction = battleMenu;
-    const list = Object.entries(S.items).filter(([, n]) => n > 0).map(([id, n]) => ({
-      label: `${ITEMS[id].emoji} ${ITEMS[id].name}<span class="cost">×${n}</span><span class="about">${ITEMS[id].about}</span>`,
-      disabled: (ITEMS[id].heal && S.hp >= S.maxHp) || (ITEMS[id].qi && S.qi >= S.maxQi),
-      fn: () => act(() => useItem(id)),
-    }));
-    if (!list.length) banner("Your bag is empty! Buy things at a shop.");
-    list.push({ label: "Back", fn: battleMenu });
-    choices("commands", list);
-  }
-
-  const damage = (atk, def, power = 1) => Math.max(1, Math.round(atk * power * rand(0.85, 1.15) - def * 0.5));
-
-  function hitFoe(d, type) {
-    const weak = B.m.weak.includes(type);
-    if (B.broken) d *= 2;
-    B.hp = Math.max(0, B.hp - d);
-    B.foeFlash = now + 120;
-    shake = Math.max(shake, weak ? 6 : 3);
-    burst(B.foeX, foeMid(), weak ? ["#ffd34d", "#ffffff"] : ["#ffffff", "#ffe9c0"], 12, 0.1, 0.0003, 500);
-    pop(B.foeX + rand(-12, 12), foeTop() + 14, String(d), weak ? "#ffd34d" : "#ffffff", weak ? 66 : 54);
-    if (weak) {
-      B.revealed[type] = true;
-      if (!B.broken) {
-        B.shield--;
-        if (B.shield <= 0) {
-          B.broken = true;
-          B.stun = 1;
-          B.shield = 0;
-          Sound.play("break");
-          flashUntil = now + 200;
-          shake = 9;
-          burst(B.foeX, foeMid(), ["#7fe3ff", "#ffffff", "#bff4ff"], 30, 0.16, 0.0004, 800, 2);
-          pop(B.foeX, foeTop() - 2, "BREAK!", "#7fe3ff", 86);
-          banner(`${B.m.name} is BROKEN! It can't move, and takes double damage!`);
-        }
-      }
-    }
-    updateBattleUI();
-  }
-
-  async function heroDash() { B.heroFrame = 1; await tween(B, "heroX", B.foeX + 56, 170); }
-  async function heroBack() { B.heroFrame = 2; await tween(B, "heroX", HERO_X, 220); B.heroFrame = 0; }
-
-  async function doAttack() {
-    banner(`${HERO.name} attacks!`);
-    await heroDash();
-    let d = damage(attackPower(), B.m.def);
-    const crit = Math.random() < 0.1;
-    if (crit) { d = Math.round(d * 1.5); pop(B.foeX, foeTop() - 10, "CRITICAL!", "#ff9a3c", 40); }
-    Sound.play("slash");
-    slashEffect(B.foeX, foeMid());
-    hitFoe(d, "strike");
-    await wait(260);
-    await heroBack();
-  }
-
-  async function doSkill(s) {
-    S.qi -= s.qi;
-    banner(`${s.name}!`);
-    updateBattleUI();
-    if (s.healPct) {
-      const heal = Math.min(S.maxHp - S.hp, Math.round(S.maxHp * s.healPct));
-      S.hp += heal;
-      Sound.play("heal");
-      burst(HERO_X, GROUND_Y - 24, ["#9dffb0", "#ffffff", "#5fe08a"], 24, 0.05, -0.00008, 1000, 1, "120,255,160");
-      pop(HERO_X, GROUND_Y - 52, `+${heal}`, "#7dff9a");
-      await wait(900);
-      return;
-    }
-    B.heroFrame = 1;
-    if (s.type === "wind") {
-      Sound.play("wind");
-      for (let i = 0; i < 3; i++) { ringEffect(B.foeX, foeMid(), "#9dffcf"); await wait(110); }
-      burst(B.foeX, foeMid(), ["#c8ffe0", "#9dffcf", "#ffffff"], 26, 0.13, 0, 600);
-    } else if (s.type === "fire") {
-      Sound.play("fire");
-      for (let i = 0; i < 4; i++) { burst(B.foeX + rand(-14, 14), foeMid() + rand(-14, 14), ["#ff5a1f", "#ffb02e", "#ffe066"], 16, 0.08, -0.0002, 700, 2, "255,140,40"); await wait(90); }
-    }
-    const hits = s.hits || 1;
-    if (hits > 1) await heroDash();
-    for (let i = 0; i < hits; i++) {
-      if (hits > 1) { Sound.play("slash"); slashEffect(B.foeX + rand(-8, 8), foeMid() + rand(-8, 8)); }
-      hitFoe(damage(attackPower(), B.m.def, s.power), s.type);
-      await wait(hits > 1 ? 240 : 400);
-    }
-    if (hits > 1) await heroBack();
-    B.heroFrame = 0;
-  }
-
-  async function useItem(id) {
-    const it = ITEMS[id];
-    S.items[id]--;
-    banner(`${HERO.name} uses ${it.name}!`);
-    if (it.heal) {
-      const heal = Math.min(S.maxHp - S.hp, it.heal);
-      S.hp += heal;
-      Sound.play("heal");
-      burst(HERO_X, GROUND_Y - 24, ["#9dffb0", "#ffffff"], 16, 0.05, -0.00008, 900);
-      pop(HERO_X, GROUND_Y - 52, `+${heal}`, "#7dff9a");
-    } else if (it.qi) {
-      const qi = Math.min(S.maxQi - S.qi, it.qi);
-      S.qi += qi;
-      Sound.play("heal");
-      burst(HERO_X, GROUND_Y - 24, ["#9ad0ff", "#ffffff"], 16, 0.05, -0.00008, 900);
-      pop(HERO_X, GROUND_Y - 52, `+${qi} Qi`, "#9ad0ff");
-    } else if (it.damage) {
-      Sound.play("boom");
-      for (let i = 0; i < 5; i++) {
-        burst(B.foeX + rand(-20, 20), foeMid() + rand(-20, 20), ["#ff3b2f", "#ffd34d", "#ffffff"], 14, 0.12, 0.0003, 500, 2, "255,120,60");
-        shake = 5;
-        await wait(80);
-      }
-      flashUntil = now + 120;
-      hitFoe(it.damage, it.type);
-      if (B.m.weak.includes(it.type) && B.id === "nian") banner("BANG! POP! CRACKLE! The Nian HATES loud noises!");
-    }
-    updateBattleUI();
-    await wait(700);
-  }
-
-  async function doRun() {
-    if (Math.random() < 0.65) {
-      banner("You got away safely!");
-      await tween(B, "heroX", 360, 400);
-      return "ran";
-    }
-    banner("You tried to run... but couldn't escape!");
-    await wait(800);
-  }
-
-  async function act(action) {
-    locked = true;
-    menu = null;
-    $("commands").hidden = true;
-    const result = await action();
-    updateBattleUI();
-    if (result === "ran") return leaveBattle();
-    if (B.hp <= 0) return winBattle();
-    await wait(350);
-    await enemyTurn();
-    updateBattleUI();
-    if (S.hp <= 0) return loseBattle();
-    battleMenu();
-  }
-
-  async function enemyTurn() {
-    const m = B.m;
-    if (B.broken) {
-      if (B.stun > 0) {
-        B.stun--;
-        banner(`${m.name} is stunned and can't move!`);
-        await wait(1000);
-        return;
-      }
-      B.broken = false;
-      B.shield = m.shield;
-      banner(`${m.name} recovers! Its shield is back up.`);
-      updateBattleUI();
-      await wait(900);
-    }
-    if (m.healOnce && !B.healed && B.hp < m.hp * m.healOnce.below) {
-      B.healed = true;
-      B.hp = Math.min(m.hp, B.hp + m.healOnce.amount);
-      Sound.play("heal");
-      banner(`${m.name} ${m.healOnce.text}`);
-      burst(B.foeX, foeMid(), ["#9dffb0", "#ffffff"], 20, 0.05, -0.00008, 1000);
-      pop(B.foeX, foeTop() + 10, `+${m.healOnce.amount}`, "#7dff9a");
-      updateBattleUI();
-      await wait(1800);
-      return;
-    }
-    const mv = pick(m.moves);
-    if (mv.joke) {
-      banner(`${m.name} ${mv.text}`);
-      await wait(1100);
-      banner(pick(DAD_JOKES));
-      await wait(2400);
-    } else {
-      banner(`${m.name} ${mv.text}!`);
-      await wait(400);
-    }
-    await tween(B, "foeX", FOE_X + 34, 150);
-    const d = Math.min(S.hp, damage(m.atk, defensePower(), mv.power || 1));
-    S.hp -= d;
-    Sound.play("hurt");
-    B.heroFlash = now + 140;
-    shake = Math.max(shake, 5);
-    burst(B.heroX, GROUND_Y - 24, ["#ff6b6b", "#ffffff"], 10, 0.09, 0.0003, 450);
-    pop(B.heroX, GROUND_Y - 50, String(d), "#ff7a7a");
-    if (mv.joke) banner(`It's SO bad. You groan and lose ${d} HP.`);
-    if (mv.drainQi) {
-      const lost = Math.min(S.qi, mv.drainQi);
-      S.qi -= lost;
-      if (lost) pop(B.heroX + 14, GROUND_Y - 34, `-${lost} Qi`, "#9ad0ff", 40);
-    }
-    updateBattleUI();
-    await tween(B, "foeX", FOE_X, 220);
-    await wait(450);
-  }
-
-  async function leaveBattle() {
-    mode = "busy";
-    locked = true;
-    await wipe(false, 380);
-    showBattleUI(false);
-    B = null;
-    particles = [];
-    menu = null;
-    backAction = null;
-    locked = false;
-    stepsSinceFight = 0;
-    Sound.music(map().music);
-    updateHud();
-    save();
-    mode = "walk";
-    await wipe(true, 380);
-  }
-
-  async function winBattle() {
-    const m = B.m;
-    Sound.music("victory");
-    Sound.play("win");
-    burst(B.foeX, foeMid(), ["#ffffff", "#ffe9c0", "#ffd34d"], 40, 0.12, -0.00005, 1200, 1, "255,230,160");
-    tween(B, "foeAlpha", 0, 700);
-    banner(`You defeated ${m.name}!`);
-    await wait(1100);
-    if (m.xp || m.gold) {
-      S.xp += m.xp;
-      S.gold += m.gold;
-      banner(`+${m.xp} XP    +${m.gold} gold`);
-      updateBattleUI();
-      await wait(1200);
-    }
-    while (S.xp >= xpToNextLevel(S.level)) {
-      S.xp -= xpToNextLevel(S.level);
-      S.level++;
-      S.maxHp += LEVEL_UP.hp;
-      S.maxQi += LEVEL_UP.qi;
-      S.atk += LEVEL_UP.atk;
-      S.def += LEVEL_UP.def;
-      S.hp = S.maxHp;
-      S.qi = S.maxQi;
-      Sound.play("level");
-      burst(HERO_X, GROUND_Y - 24, ["#ffd34d", "#ffffff"], 30, 0.07, -0.0001, 1200, 1, "255,220,120");
-      pop(HERO_X, GROUND_Y - 56, "LEVEL UP!", "#ffd34d", 50);
-      banner(`LEVEL UP! ${HERO.name} is now level ${S.level}! HP and Qi are full.`);
-      updateBattleUI();
-      await wait(1600);
-      for (const s of SKILLS.filter((sk) => sk.level === S.level)) {
-        banner(`${HERO.name} learned a new Kung Fu move: ${s.name}!`);
-        await wait(1800);
-      }
-    }
-    if (m.flag) S.flags[m.flag] = true;
-    await leaveBattle();
-    if (m.winLines) await say(m.winLines);
-    if (m.final) showEnding();
-  }
-
-  async function loseBattle() {
-    const m = B.m, id = B.id;
-    Sound.music(null);
-    Sound.play("lose");
-    banner(`Oh no... ${HERO.name} is knocked out!`);
-    await tween(B, "heroX", HERO_X + 6, 200);
-    await wait(1500);
-    const lost = Math.floor(S.gold / 2);
-    S.gold -= lost;
-    S.hp = S.maxHp;
-    S.qi = S.maxQi;
-    S.map = "village";
-    const home = findChar("village", "@");
-    S.x = home.x;
-    S.y = home.y;
-    S.dir = "down";
-    await leaveBattle();
-    if (m.loseLines) await say(m.loseLines, { name: m.name, monster: id });
-    await say([
-      `${HERO.name} wakes up at Nǎinai's house...`,
-      `"Aiyah, you poor thing! Rest up and try again." (You dropped ${lost} gold.)`,
-      "Tip: hit monsters where they're weak to BREAK them, and buy better gear in the shop!",
-    ], MAPS.village.people.g);
+    mode = "play";
   }
 
   // ================================================================ start & end
@@ -1222,11 +1681,12 @@
     $("title-choices").hidden = true;
     $("ending-logo").hidden = true;
     $("ending-choices").hidden = true;
-    $("hud").hidden = false;
     menu = null;
-    particles = [];
-    mode = "walk";
-    updateHud();
+    boss = null;
+    bossKey = null;
+    enterMap();
+    doorArmed = true;
+    mode = "play";
     Sound.music(map().music);
     toast(map().name);
   }
@@ -1241,12 +1701,11 @@
   function showEnding() {
     mode = "end";
     particles = [];
-    $("hud").hidden = true;
     $("ending-logo").hidden = false;
     $("ending-choices").hidden = false;
     Sound.music("title");
     choices("ending-choices", [
-      { label: "Keep exploring", fn: () => { $("ending-logo").hidden = true; $("ending-choices").hidden = true; $("hud").hidden = false; menu = null; mode = "walk"; Sound.music(map().music); } },
+      { label: "Keep exploring", fn: () => { $("ending-logo").hidden = true; $("ending-choices").hidden = true; menu = null; mode = "play"; Sound.music(map().music); } },
       { label: "Play again", fn: newGame },
     ]);
   }
@@ -1256,28 +1715,33 @@
     ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
     w: "up", s: "down", a: "left", d: "right", W: "up", S: "down", A: "left", D: "right",
   };
-  const isAction = (k) => k === " " || k === "Enter" || k === "z" || k === "Z";
-  const isBack = (k) => k === "Escape" || k === "m" || k === "M" || k === "x" || k === "X";
-  const menuMode = () => ["title", "battle", "shop", "menu", "end"].includes(mode) && menu;
+  const isAction = (k) => k === " " || k === "Enter" || k === "z" || k === "Z" || k === "j" || k === "J";
+  const isBomb = (k) => k === "x" || k === "X" || k === "k" || k === "K";
+  const isBun = (k) => k === "c" || k === "C" || k === "l" || k === "L";
+  const isBack = (k) => k === "Escape" || k === "m" || k === "M";
+  const menuMode = () => ["title", "shop", "menu", "end"].includes(mode) && menu;
 
   function press(dir) { if (!held.includes(dir)) held.push(dir); }
   function release(dir) { held = held.filter((d) => d !== dir); }
-  function actionButton() {
+  function actionDown() {
     Sound.init();
     if (mode === "talk" && advanceDialog) advanceDialog();
-    else if (mode === "walk" && !moving) interact();
+    else if (mode === "play") attackDown();
     else if (menuMode()) pickChoice(menu.index);
   }
+  function actionUp() { if (mode === "play") attackUp(); else P.attackHeld = false; }
   function menuButton() {
     if (locked) return;
-    if (backAction) { Sound.play("blip"); backAction(); } else if (mode === "walk") { Sound.play("select"); openMenu(); }
+    if (backAction) { Sound.play("blip"); backAction(); } else if (mode === "play") { Sound.play("select"); openMenu(); }
   }
 
   document.addEventListener("keydown", (e) => {
     const dir = KEY_DIRS[e.key];
-    if (mode === "walk" || mode === "talk" || mode === "busy") {
+    if (mode === "play" || mode === "talk" || mode === "busy") {
       if (dir) { e.preventDefault(); if (mode !== "busy") press(dir); return; }
-      if (isAction(e.key)) { e.preventDefault(); if (!e.repeat) actionButton(); return; }
+      if (isAction(e.key)) { e.preventDefault(); if (!e.repeat) actionDown(); return; }
+      if (isBomb(e.key)) { e.preventDefault(); if (!e.repeat) lightFirecracker(); return; }
+      if (isBun(e.key)) { if (!e.repeat) eatBun(); return; }
       if (isBack(e.key)) menuButton();
       return;
     }
@@ -1287,10 +1751,13 @@
       if (isAction(e.key)) { e.preventDefault(); if (!e.repeat) pickChoice(menu.index); return; }
       if (/^[1-9]$/.test(e.key)) { pickChoice(Number(e.key) - 1); return; }
     }
-    if (isBack(e.key)) menuButton();
+    if (isBack(e.key) || e.key === "x" || e.key === "X") menuButton();
   });
-  document.addEventListener("keyup", (e) => { if (KEY_DIRS[e.key]) release(KEY_DIRS[e.key]); });
-  window.addEventListener("blur", () => (held = []));
+  document.addEventListener("keyup", (e) => {
+    if (KEY_DIRS[e.key]) release(KEY_DIRS[e.key]);
+    if (isAction(e.key)) actionUp();
+  });
+  window.addEventListener("blur", () => { held = []; actionUp(); });
 
   document.querySelectorAll("[data-dir]").forEach((b) => {
     const dir = b.dataset.dir;
@@ -1301,12 +1768,25 @@
     });
     ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => b.addEventListener(ev, () => release(dir)));
   });
-  $("btn-a").addEventListener("click", actionButton);
+  $("btn-a").addEventListener("pointerdown", (e) => { e.preventDefault(); actionDown(); });
+  ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => $("btn-a").addEventListener(ev, actionUp));
+  $("btn-b").addEventListener("pointerdown", (e) => { e.preventDefault(); Sound.init(); lightFirecracker(); });
+  $("btn-bun").addEventListener("pointerdown", (e) => { e.preventDefault(); Sound.init(); eatBun(); });
   $("btn-menu").addEventListener("click", menuButton);
-  $("dialog").addEventListener("click", actionButton);
+  $("dialog").addEventListener("click", () => { if (mode === "talk" && advanceDialog) advanceDialog(); });
   $("btn-mute").textContent = Sound.muted ? "🔇" : "🔊";
   $("btn-mute").addEventListener("click", () => { Sound.init(); $("btn-mute").textContent = Sound.toggleMute() ? "🔇" : "🔊"; });
 
+  // For testing only: open the page with ?debug to poke at the game from the console.
+  if (location.search.includes("debug")) {
+    window.JQ = {
+      get S() { return S; }, get mode() { return mode; }, get enemies() { return enemies; }, get boss() { return boss; },
+      get shots() { return shots; }, get pickups() { return pickups; }, get P() { return P; },
+      press, release, attackDown, attackUp, lightFirecracker, eatBun,
+      go(mapId, tx, ty) { S.map = mapId; const p = tileCenter({ x: tx, y: ty }); S.x = p.x; S.y = p.y; S.entry = { map: mapId, x: S.x, y: S.y }; enterMap(); doorArmed = true; Sound.music(map().music); },
+    };
+  }
+  localStorage.removeItem("jin-rpg-save"); // the old turn-based save doesn't fit the new game
   showTitle();
   requestAnimationFrame(loop);
 })();

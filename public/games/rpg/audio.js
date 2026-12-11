@@ -62,6 +62,17 @@ const Sound = (() => {
     encounter: (t) => { for (let i = 0; i < 8; i++) tone(260 + i * 110, t + i * 0.035, 0.12, { type: "square", gain: 0.12 }); },
     buy: (t) => { tone(1318, t, 0.08, { type: "square", gain: 0.1 }); tone(1760, t + 0.07, 0.2, { type: "square", gain: 0.1 }); },
     door: (t) => noise(t, 0.3, { gain: 0.4, freq: 400 }),
+    swing: (t) => noise(t, 0.09, { gain: 0.45, freq: 2500, type: "bandpass" }),
+    spin: (t) => { noise(t, 0.35, { gain: 0.6, freq: 1800, type: "bandpass" }); tone(400, t, 0.3, { type: "sine", gain: 0.15, slide: 2 }); },
+    charged: (t) => { tone(1568, t, 0.08, { type: "square", gain: 0.08 }); tone(2093, t + 0.06, 0.12, { type: "square", gain: 0.08 }); },
+    hit: (t) => { noise(t, 0.08, { gain: 0.6, freq: 1500 }); tone(320, t, 0.1, { type: "square", gain: 0.15, slide: 0.5 }); },
+    clink: (t) => { tone(1800, t, 0.12, { type: "square", gain: 0.1 }); tone(2400, t + 0.02, 0.1, { type: "square", gain: 0.07 }); },
+    poof: (t) => { noise(t, 0.3, { gain: 0.5, freq: 800 }); tone(600, t, 0.25, { type: "triangle", gain: 0.15, slide: 0.3 }); },
+    coin: (t) => { tone(1976, t, 0.06, { type: "square", gain: 0.08 }); tone(2637, t + 0.05, 0.16, { type: "square", gain: 0.08 }); },
+    fuse: (t) => noise(t, 0.25, { gain: 0.25, freq: 6000, type: "highpass" }),
+    throw: (t) => tone(500, t, 0.12, { type: "triangle", gain: 0.12, slide: 1.6 }),
+    roar: (t) => { noise(t, 0.9, { gain: 0.8, freq: 300 }); tone(90, t, 0.9, { type: "sawtooth", gain: 0.25, slide: 0.6 }); },
+    chest: (t) => [523, 659, 784, 1047, 784, 1047].forEach((f, i) => tone(f, t + i * 0.08, 0.3, { type: "square", gain: 0.1 })),
   };
 
   // Songs: numbers are steps on the pentatonic scale (0 = root). null = rest.
