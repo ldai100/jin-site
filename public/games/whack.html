@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Whack-a-Mole · Jin's Game Zone</title>
+  <link rel="stylesheet" href="../style.css">
+  <style>
+    .field {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 0.8rem;
+      max-width: 420px;
+      margin: 1rem auto;
+    }
+    .hole {
+      aspect-ratio: 1;
+      border-radius: 50%;
+      padding: 0;
+      background: radial-gradient(circle at 50% 60%, #3f2a14 55%, #7c4a1e 56%);
+      font-size: clamp(2.2rem, 12vw, 4rem);
+      box-shadow: none;
+      touch-action: manipulation;
+    }
+    .hole:active { transform: none; box-shadow: none; }
+    .hole span { display: inline-block; transform: translateY(40%) scale(0); transition: transform 0.12s; }
+    .hole.up span { transform: translateY(0) scale(1); }
+    .hole.bonked span { transform: scale(1.2) rotate(20deg); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>🐹 Whack-a-Mole</h1>
+    <a class="back" href="../">← Back to all games</a>
+  </header>
+  <main>
+    <section class="card game-area">
+      <p class="status" id="status">Press Start, then tap the moles!</p>
+      <p>Score: <strong id="score">0</strong> · Time: <strong id="time">30</strong>s · Best: <strong id="best">0</strong></p>
+      <div class="field" id="field"></div>
+      <button id="start">Start</button>
+    </section>
+  </main>
+
+  <script>
+    // ✏️ Jin: change the mole, the bonk picture, or how long a game lasts!
+    const MOLE = "🐹";
+    const BONK = "💥";
+    const GAME_SECONDS = 30;
+
+    const field = document.getElementById("field");
+    const scoreEl = document.getElementById("score");
+    const timeEl = document.getElementById("time");
+    const bestEl = document.getElementById("best");
+    const statusEl = document.getElementById("status");
+    const startBtn = document.getElementById("start");
+    let score = 0, playing = false, timers = [];
+
+    bestEl.textContent = localStorage.getItem("whack-best") || 0;
+
+    const holes = [];
+    for (let i = 0; i < 9; i++) {
+      const hole = document.createElement("button");
+      hole.className = "hole";
+      hole.setAttribute("aria-label", "hole " + (i + 1));
+      hole.innerHTML = `<span>${MOLE}</span>`;
+      hole.addEventListener("pointerdown", () => bonk(hole));
+      field.appendChild(hole);
+      holes.push(hole);
+    }
+
+    function bonk(hole) {
+      if (!playing || !hole.classList.contains("up")) return;
+      hole.classList.remove("up");
+      hole.classList.add("bonked");
+      hole.firstChild.textContent = BONK;
+      score++;
+      scoreEl.textContent = score;
+      setTimeout(() => {
+        hole.classList.remove("bonked");
+        hole.firstChild.textContent = MOLE;
+      }, 250);
+    }
+
+    function popUp() {
+      if (!playing) return;
+      const empty = holes.filter((h) => !h.classList.contains("up") && !h.classList.contains("bonked"));
+      const hole = empty[Math.floor(Math.random() * empty.length)];
+      if (hole) {
+        hole.classList.add("up");
+        // Moles get faster as your score goes up
+        const stay = Math.max(450, 1100 - score * 20);
+        timers.push(setTimeout(() => hole.classList.remove("up"), stay));
+      }
+      timers.push(setTimeout(popUp, 400 + Math.random() * 500));
+    }
+
+    function start() {
+      score = 0;
+      scoreEl.textContent = 0;
+      playing = true;
+      startBtn.disabled = true;
+      statusEl.textContent = "Go go go!";
+      let left = GAME_SECONDS;
+      timeEl.textContent = left;
+      const clock = setInterval(() => {
+        left--;
+        timeEl.textContent = left;
+        if (left <= 0) { clearInterval(clock); end(); }
+      }, 1000);
+      popUp();
+    }
+
+    function end() {
+      playing = false;
+      timers.forEach(clearTimeout);
+      timers = [];
+      holes.forEach((h) => h.classList.remove("up"));
+      startBtn.disabled = false;
+      startBtn.textContent = "Play Again";
+      statusEl.textContent = `⏰ Time's up! You got ${score}.`;
+      if (score > Number(localStorage.getItem("whack-best") || 0)) {
+        localStorage.setItem("whack-best", score);
+        bestEl.textContent = score;
+        statusEl.textContent += " New record! 🏆";
+      }
+    }
+
+    startBtn.addEventListener("click", start);
+  </script>
+</body>
+</html>

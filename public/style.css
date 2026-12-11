@@ -1,0 +1,89 @@
+/* ✏️ Jin: try changing these colors! */
+:root {
+  --bg-top: #16a34a;
+  --bg-bottom: #0ea5e9;
+  --card: #ffffff;
+  --text: #1f2937;
+  --accent: #f97316;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  font-family: "Trebuchet MS", "Comic Sans MS", system-ui, sans-serif;
+  color: var(--text);
+  background: linear-gradient(160deg, var(--bg-top), var(--bg-bottom));
+  background-attachment: fixed;
+  overflow-x: hidden;
+}
+
+header {
+  text-align: center;
+  color: white;
+  padding: 2.5rem 1rem 1rem;
+}
+
+h1 { font-size: clamp(2.2rem, 7vw, 4rem); margin: 0; }
+.tagline { font-size: 1.25rem; opacity: 0.9; }
+header a { color: white; }
+
+main {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 1rem;
+}
+
+.card {
+  background: var(--card);
+  border-radius: 20px;
+  padding: 1.25rem 1.5rem;
+  margin-bottom: 1.25rem;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.15);
+}
+.card h2 { margin-top: 0; }
+
+/* ---------- Game picker on the home page ---------- */
+.games {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+.game-tile {
+  display: block;
+  text-decoration: none;
+  color: var(--text);
+  background: var(--card);
+  border-radius: 20px;
+  padding: 1.25rem;
+  text-align: center;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.15);
+  transition: transform 0.15s;
+}
+.game-tile:hover, .game-tile:focus-visible { transform: translateY(-6px) rotate(-1deg); }
+.game-tile .big { font-size: 3.5rem; display: block; }
+.game-tile h3 { margin: 0.4rem 0 0.2rem; }
+.game-tile p { margin: 0; font-size: 0.95rem; color: #4b5563; }
+
+/* ---------- Shared bits for game pages ---------- */
+.game-area { text-align: center; }
+.status { font-size: 1.3rem; font-weight: bold; min-height: 1.6em; }
+.back { display: inline-block; margin-top: 0.5rem; }
+
+button {
+  font: inherit;
+  font-size: 1.1rem;
+  padding: 0.6rem 1.3rem;
+  border: none;
+  border-radius: 999px;
+  background: var(--accent);
+  color: white;
+  cursor: pointer;
+  box-shadow: 0 4px 0 rgba(0, 0, 0, 0.2);
+}
+button:active { transform: translateY(2px); box-shadow: 0 2px 0 rgba(0, 0, 0, 0.2); }
+button:disabled { opacity: 0.5; cursor: default; }
+
+footer { text-align: center; color: white; padding: 1rem 0 2rem; opacity: 0.85; }

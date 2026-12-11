@@ -1,0 +1,18 @@
+{
+  // Static site on Cloudflare Workers (free plan). No server code, just files in ./public.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "jin-site",
+  // Kept at 2026-05-01 so the local wrangler (4.86, the newest that runs on Node 20) can run it.
+  "compatibility_date": "2026-05-01",
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "404-page"
+  },
+  "workers_dev": true,
+
+  // Jin's domain. Cloudflare creates the DNS records and HTTPS certificates automatically.
+  "routes": [
+    { "pattern": "jinadai.com", "custom_domain": true },
+    { "pattern": "www.jinadai.com", "custom_domain": true }
+  ]
+}
