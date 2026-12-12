@@ -1,10 +1,14 @@
 /* ✏️ Jin: try changing these colors! */
 :root {
-  --bg-top: #16a34a;
-  --bg-bottom: #0ea5e9;
-  --card: #ffffff;
-  --text: #1f2937;
-  --accent: #f97316;
+  --bg-top: #170f26;
+  --bg-bottom: #4a1512;
+  --card: rgba(28, 20, 46, 0.82);
+  --text: #f3e9d2;
+  --muted: #cbbfa6;
+  --gold: #f3d98b;
+  --red: #c0392b;
+  --accent: #c0392b;
+  --serif: "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
 }
 
 * { box-sizing: border-box; }
@@ -12,65 +16,21 @@
 body {
   margin: 0;
   min-height: 100vh;
-  font-family: "Trebuchet MS", "Comic Sans MS", system-ui, sans-serif;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   color: var(--text);
-  background: linear-gradient(160deg, var(--bg-top), var(--bg-bottom));
+  background: linear-gradient(170deg, var(--bg-top), var(--bg-bottom));
   background-attachment: fixed;
   overflow-x: hidden;
 }
 
-header {
-  text-align: center;
-  color: white;
-  padding: 2.5rem 1rem 1rem;
-}
-
+a { color: var(--gold); }
+header { text-align: center; color: white; padding: 2.5rem 1rem 1rem; }
 h1 { font-size: clamp(2.2rem, 7vw, 4rem); margin: 0; }
-.tagline { font-size: 1.25rem; opacity: 0.9; }
+.tagline { font-size: 1.2rem; opacity: 0.9; }
 header a { color: white; }
-
-main {
-  max-width: 960px;
-  margin: 0 auto;
-  padding: 1rem;
-}
-
-.card {
-  background: var(--card);
-  border-radius: 20px;
-  padding: 1.25rem 1.5rem;
-  margin-bottom: 1.25rem;
-  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.15);
-}
-.card h2 { margin-top: 0; }
-
-/* ---------- Game picker on the home page ---------- */
-.games {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 1rem;
-  margin-bottom: 1.25rem;
-}
-.game-tile {
-  display: block;
-  text-decoration: none;
-  color: var(--text);
-  background: var(--card);
-  border-radius: 20px;
-  padding: 1.25rem;
-  text-align: center;
-  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.15);
-  transition: transform 0.15s;
-}
-.game-tile:hover, .game-tile:focus-visible { transform: translateY(-6px) rotate(-1deg); }
-.game-tile .big { font-size: 3.5rem; display: block; }
-.game-tile h3 { margin: 0.4rem 0 0.2rem; }
-.game-tile p { margin: 0; font-size: 0.95rem; color: #4b5563; }
-
-/* ---------- Shared bits for game pages ---------- */
-.game-area { text-align: center; }
-.status { font-size: 1.3rem; font-weight: bold; min-height: 1.6em; }
 .back { display: inline-block; margin-top: 0.5rem; }
+
+main { max-width: 960px; margin: 0 auto; padding: 1rem; }
 
 button {
   font: inherit;
@@ -86,4 +46,62 @@ button {
 button:active { transform: translateY(2px); box-shadow: 0 2px 0 rgba(0, 0, 0, 0.2); }
 button:disabled { opacity: 0.5; cursor: default; }
 
-footer { text-align: center; color: white; padding: 1rem 0 2rem; opacity: 0.85; }
+footer { text-align: center; color: var(--muted); padding: 1rem 0 2rem; }
+
+/* ---------- Home page ---------- */
+body.home {
+  background:
+    radial-gradient(ellipse at 80% -10%, rgba(255, 170, 60, 0.18), transparent 55%),
+    radial-gradient(ellipse at 10% 110%, rgba(192, 57, 43, 0.35), transparent 60%),
+    linear-gradient(170deg, var(--bg-top), var(--bg-bottom));
+  background-attachment: scroll;
+}
+html { background: #2a1220; }
+.home h1, .home h2, .home h3, .home .hello, .home nav .name { font-family: var(--serif); }
+
+nav.top { max-width: 960px; margin: 0 auto; padding: 1rem; display: flex; justify-content: space-between; align-items: center; }
+nav.top a { color: var(--text); text-decoration: none; margin-left: 1.2rem; opacity: 0.85; }
+nav.top a:hover { opacity: 1; color: var(--gold); }
+nav.top .name { margin: 0; font-size: 1.5rem; font-weight: bold; color: var(--gold); opacity: 1; }
+
+.hero { max-width: 960px; margin: 0 auto; padding: 2.5rem 1rem 2rem; display: flex; align-items: center; gap: 2rem; text-align: left; }
+.hero .me { width: 160px; height: 160px; image-rendering: pixelated; border-radius: 22px; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5), 0 0 0 3px rgba(243, 217, 139, 0.5); flex: none; }
+.hero .hello { margin: 0; color: var(--gold); font-size: 1.3rem; }
+.hero h1 { color: #fff4d6; text-shadow: 0 3px 0 #5a2a0a; }
+.hero .tagline { margin: 0.4rem 0 0; color: var(--muted); max-width: 32em; }
+.hero.lost { min-height: 70vh; justify-content: center; text-align: center; }
+
+.card {
+  background: var(--card);
+  border: 1px solid rgba(217, 180, 90, 0.45);
+  border-radius: 14px;
+  padding: 1.25rem 1.5rem;
+  margin-bottom: 1.25rem;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+.card h2, .section-title { margin-top: 0; color: var(--gold); }
+.section-title { margin: 2rem 0 0.8rem; font-size: 1.6rem; }
+.card p { line-height: 1.6; }
+
+.project { display: grid; grid-template-columns: 1.2fr 1fr; gap: 1.5rem; align-items: center; padding: 1rem; }
+.project .shot img { display: block; width: 100%; height: auto; border-radius: 8px; image-rendering: pixelated; box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5); transition: transform 0.2s; }
+.project .shot:hover img { transform: scale(1.02); }
+.project h3 { margin: 0 0 0.4rem; font-size: 1.6rem; color: #fff4d6; }
+.project p { margin: 0.4rem 0; }
+.project .made { color: var(--muted); font-size: 0.92rem; }
+.tags { list-style: none; padding: 0; margin: 0.6rem 0; display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.tags li { font-size: 0.8rem; padding: 0.15rem 0.6rem; border-radius: 999px; background: rgba(243, 217, 139, 0.15); color: var(--gold); border: 1px solid rgba(243, 217, 139, 0.35); }
+.open { display: inline-block; margin-top: 0.6rem; padding: 0.55rem 1.2rem; border-radius: 999px; background: var(--red); color: #fff; text-decoration: none; font-weight: bold; box-shadow: 0 4px 0 #6e1410; }
+.open:hover { filter: brightness(1.1); }
+.next { border-style: dashed; opacity: 0.8; }
+.next h3 { margin: 0; color: var(--gold); }
+.next p { margin: 0.3rem 0 0; }
+.learn { padding-left: 1.2rem; margin: 0; line-height: 1.8; }
+.learn b { color: var(--gold); }
+
+@media (max-width: 640px) {
+  .hero { flex-direction: column; text-align: center; gap: 1rem; padding-top: 1rem; }
+  .hero .me { width: 120px; height: 120px; }
+  .project { grid-template-columns: 1fr; }
+  nav.top a { margin-left: 0.8rem; font-size: 0.95rem; }
+}

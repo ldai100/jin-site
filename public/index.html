@@ -3,55 +3,62 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Jin's Game Zone</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎮</text></svg>">
+  <title>Jin</title>
+  <meta name="description" content="Jin's personal site: things he builds with code and pixel art.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏮</text></svg>">
   <link rel="stylesheet" href="style.css">
 </head>
-<body>
-  <header>
-    <h1>Jin's Game Zone 🎮</h1>
-    <p class="tagline">Pick a game and have fun!</p>
+<body class="home">
+  <nav class="top">
+    <a class="name" href="/">Jin</a>
+    <span><a href="#about">About</a><a href="#projects">Projects</a><a href="#learning">Learning</a></span>
+  </nav>
+
+  <header class="hero">
+    <img class="me" src="quest/icon-512.png" alt="Pixel art of Jin with a red headband" width="160" height="160">
+    <div>
+      <p class="hello">你好! Hi there,</p>
+      <h1>I'm Jin.</h1>
+      <!-- ✏️ Jin: change this line to say what you're into! -->
+      <p class="tagline">I build things with code and pixel art. This is where I put them.</p>
+    </div>
   </header>
 
   <main>
-    <!-- ✏️ Jin: each tile below is one game. Change the emoji or words if you like! -->
-    <section class="games">
-      <a class="game-tile" href="games/rpg/">
-        <span class="big">🧧🧒</span>
-        <h3>Jin's Quest</h3>
-        <p>An adventure RPG! Rescue the New Year red envelopes from Dad.</p>
-      </a>
-      <a class="game-tile" href="games/memory">
-        <span class="big">🃏</span>
-        <h3>Memory Match</h3>
-        <p>Flip cards and find the pairs.</p>
-      </a>
-      <a class="game-tile" href="games/whack">
-        <span class="big">🐹</span>
-        <h3>Whack-a-Mole</h3>
-        <p>Bop the moles as fast as you can!</p>
-      </a>
-      <a class="game-tile" href="games/tictactoe">
-        <span class="big">❌⭕</span>
-        <h3>Tic-Tac-Toe</h3>
-        <p>Beat the computer or a friend.</p>
-      </a>
-      <a class="game-tile" href="games/snake">
-        <span class="big">🐍</span>
-        <h3>Snake</h3>
-        <p>Eat apples, grow long, don't crash!</p>
-      </a>
-      <a class="game-tile" href="games/simon">
-        <span class="big">🔴🟢</span>
-        <h3>Simon Says</h3>
-        <p>Remember the colors and copy them.</p>
-      </a>
+    <section id="about" class="card">
+      <h2>About me</h2>
+      <!-- ✏️ Jin: write about yourself here! -->
+      <p>Welcome to my corner of the internet. I like making my own worlds: drawing the pixels, writing the story, and coding how everything works.</p>
     </section>
 
-    <section class="card">
-      <h2>⭐ About Me</h2>
-      <!-- ✏️ Jin: write about yourself here! -->
-      <p>Hi, I'm Jin! This is my website. More games are coming soon.</p>
+    <section id="projects">
+      <h2 class="section-title">Projects</h2>
+      <article class="project card">
+        <a class="shot" href="quest/"><img src="quest/preview.png" alt="Jin walking through Willow Village at night" width="640" height="384"></a>
+        <div class="info">
+          <h3>Jin's Quest 🧧</h3>
+          <p>A pixel-art adventure set on the night before Lunar New Year. Explore Willow Village, the Bamboo Forest and Cloud Mountain, meet the villagers, and win back the family's red envelopes from Dad.</p>
+          <ul class="tags"><li>JavaScript</li><li>Pixel art</li><li>Web Audio</li><li>Story</li></ul>
+          <p class="made">Every sprite, map and sound is made in code, with no libraries.</p>
+          <a class="open" href="quest/">Open Jin's Quest →</a>
+        </div>
+      </article>
+      <!-- ✏️ Jin: your next project goes here -->
+      <article class="card next">
+        <h3>Next up…</h3>
+        <p>Something new is in the works. Check back soon!</p>
+      </article>
+    </section>
+
+    <section id="learning" class="card">
+      <h2>What I'm learning</h2>
+      <!-- ✏️ Jin: add or change anything on this list -->
+      <ul class="learn">
+        <li><b>Coding</b> with JavaScript: making characters move, talk and fight.</li>
+        <li><b>Pixel art</b>: drawing with tiny squares, one at a time.</li>
+        <li><b>Storytelling</b>: writing characters, jokes and plot twists.</li>
+        <li><b>Sound</b>: making music and effects from scratch.</li>
+      </ul>
     </section>
   </main>
 
