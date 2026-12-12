@@ -494,6 +494,7 @@
     P.kb = { vx: Math.cos(a) * 170, vy: Math.sin(a) * 170, until: now + 160 };
     P.attack = null; P.chargeStart = 0; P.charged = false;
     Sound.play("hurt");
+    if (navigator.vibrate) navigator.vibrate(70); // a little buzz on phones that can
     shake = Math.max(shake, 4);
     burst(S.x, S.y - 8, ["#ff6b6b", "#ffffff"], 10, 0.08, 0.0003, 400);
     if (S.hp <= 0) faint();
@@ -1642,12 +1643,17 @@
         <div><span>Armor</span><b>${a ? `${a.emoji} ${a.name}` : "Pajamas"}</b></div>
       </div>
       <div class="cols"><div><b>Bag</b><ul>${items}</ul></div>
-      <div><b>Controls</b><ul class="keys">
+      <div><b>Controls</b><ul class="keys">${document.body.classList.contains("touch") ? `
+        <li>Drag the gold stick to walk</li>
+        <li>⚔️ swing &amp; talk</li>
+        <li>Hold ⚔️, let go: spin!</li>
+        <li>🧨 firecracker</li>
+        <li>🥟 eat a bun</li>` : `
         <li><kbd>Arrows</kbd> / <kbd>WASD</kbd> move</li>
         <li><kbd>Space</kbd> swing &amp; talk</li>
         <li>Hold <kbd>Space</kbd>, let go: spin!</li>
         <li><kbd>X</kbd> firecracker 🧨</li>
-        <li><kbd>C</kbd> eat a bun 🥟</li>
+        <li><kbd>C</kbd> eat a bun 🥟</li>`}
       </ul></div></div>
       <p class="about">Your game saves by itself whenever you change areas.</p>`;
     choices("menu-choices", [
@@ -1759,17 +1765,74 @@
   });
   window.addEventListener("blur", () => { held = []; actionUp(); });
 
-  document.querySelectorAll("[data-dir]").forEach((b) => {
-    const dir = b.dataset.dir;
-    b.addEventListener("pointerdown", (e) => {
-      e.preventDefault();
-      if (menuMode()) moveSel(dir === "up" || dir === "left" ? -1 : 1);
-      else press(dir);
-    });
-    ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => b.addEventListener(ev, () => release(dir)));
+  // Touch joystick: drag the gold knob in any of 8 directions
+  if (matchMedia("(pointer: coarse)").matches) document.body.classList.add("touch");
+  const stick = $("stick"), knob = stick.querySelector(".knob");
+  let stickId = null, stickDirs = [], stickMain = null;
+  function setStick(dirs, main) {
+    for (const d of stickDirs) if (!dirs.includes(d)) release(d);
+    for (const d of dirs) if (!stickDirs.includes(d)) press(d);
+    if (main && main !== stickMain && menuMode()) moveSel(main === "up" || main === "left" ? -1 : 1);
+    stickDirs = dirs; stickMain = main;
+  }
+  function stickMove(e) {
+    const r = stick.getBoundingClientRect(), R = r.width / 2;
+    let dx = e.clientX - (r.left + R), dy = e.clientY - (r.top + R);
+    const len = Math.hypot(dx, dy), max = R * 0.6;
+    const k = len > max ? max / len : 1;
+    knob.style.transform = `translate(${dx * k}px, ${dy * k}px)`;
+    if (len < R * 0.22) { setStick([], null); return; }
+    const nx = dx / len, ny = dy / len, dirs = [];
+    if (ny < -0.38) dirs.push("up"); if (ny > 0.38) dirs.push("down");
+    if (nx < -0.38) dirs.push("left"); if (nx > 0.38) dirs.push("right");
+    setStick(dirs, Math.abs(nx) > Math.abs(ny) ? (nx < 0 ? "left" : "right") : (ny < 0 ? "up" : "down"));
+  }
+  function stickEnd(e) {
+    if (e.pointerId !== stickId) return;
+    stickId = null; knob.style.transform = ""; setStick([], null);
+  }
+  stick.addEventListener("pointerdown", (e) => {
+    e.preventDefault(); Sound.init();
+    stickId = e.pointerId; stick.setPointerCapture(e.pointerId); stickMove(e);
   });
-  $("btn-a").addEventListener("pointerdown", (e) => { e.preventDefault(); actionDown(); });
-  ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => $("btn-a").addEventListener(ev, actionUp));
+  stick.addEventListener("pointermove", (e) => { if (e.pointerId === stickId) stickMove(e); });
+  ["pointerup", "pointercancel", "lostpointercapture"].forEach((ev) => stick.addEventListener(ev, stickEnd));
+
+  const flashBtn = (b) => { b.classList.add("on"); setTimeout(() => b.classList.remove("on"), 120); };
+  $("btn-a").addEventListener("pointerdown", (e) => { e.preventDefault(); $("btn-a").setPointerCapture(e.pointerId); actionDown(); });
+  ["pointerup", "pointercancel"].forEach((ev) => $("btn-a").addEventListener(ev, actionUp));
+  $("btn-b").addEventListener("pointerdown", () => flashBtn($("btn-b")));
+  $("btn-bun").addEventListener("pointerdown", () => flashBtn($("btn-bun")));
+  document.addEventListener("contextmenu", (e) => { if (document.body.classList.contains("touch")) e.preventDefault(); });
+  // iOS long-press starts text selection from touchstart, so stop it on the controls
+  document.querySelector(".controls").addEventListener("touchstart", (e) => e.preventDefault(), { passive: false });
+  document.addEventListener("selectstart", (e) => { if (document.body.classList.contains("touch")) e.preventDefault(); });
+
+  // Full screen. iPhones don't allow it for web pages, so there we explain Add to Home Screen instead.
+  const docEl = document.documentElement;
+  const canFull = document.fullscreenEnabled || document.webkitFullscreenEnabled;
+  const fullEl = () => document.fullscreenElement || document.webkitFullscreenElement;
+  const installed = matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches || navigator.standalone;
+  const showTip = (html) => { $("tip").innerHTML = html; $("tip").hidden = false; };
+  $("tip").addEventListener("click", () => { $("tip").hidden = true; });
+  if (canFull || (!installed && document.body.classList.contains("touch"))) $("btn-full").hidden = false;
+  $("btn-full").addEventListener("click", async () => {
+    Sound.init();
+    if (!canFull) {
+      showTip("<b>Full screen on iPhone</b><br>Tap the Share button <b>⬆︎</b> in Safari, then <b>Add to Home Screen</b>. Open Jin's Quest from the new icon and it plays with no browser bars.<br><small>(tap to close)</small>");
+      return;
+    }
+    try {
+      if (fullEl()) await (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+      else {
+        await (docEl.requestFullscreen || docEl.webkitRequestFullscreen).call(docEl);
+        if (screen.orientation && screen.orientation.lock) await screen.orientation.lock("landscape").catch(() => {});
+      }
+    } catch (err) { /* some browsers say no */ }
+  });
+  const onFull = () => { document.body.classList.toggle("full", !!fullEl()); $("btn-full").textContent = fullEl() ? "✕" : "⛶"; };
+  document.addEventListener("fullscreenchange", onFull);
+  document.addEventListener("webkitfullscreenchange", onFull);
   $("btn-b").addEventListener("pointerdown", (e) => { e.preventDefault(); Sound.init(); lightFirecracker(); });
   $("btn-bun").addEventListener("pointerdown", (e) => { e.preventDefault(); Sound.init(); eatBun(); });
   $("btn-menu").addEventListener("click", menuButton);
