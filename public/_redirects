@@ -1,3 +1,5 @@
-/games/rpg/* /quest/:splat 301
 /games/rpg /quest/ 301
+/games/rpg/ /quest/ 301
+/games/rpg/index.html /quest/ 301
+/games/rpg/* /quest/:splat 301
 /games/* / 301
