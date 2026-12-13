@@ -1655,10 +1655,10 @@
         <li><kbd>X</kbd> firecracker 🧨</li>
         <li><kbd>C</kbd> eat a bun 🥟</li>`}
       </ul></div></div>
-      <p class="about">Your game saves by itself whenever you change areas.</p>`;
+      <p class="about">Your progress saves by itself whenever you change areas.</p>`;
     choices("menu-choices", [
-      { label: "Back to the game", fn: closeMenu },
-      { label: "Start over", fn: () => { if (confirm("Start a brand new game? Your progress will be erased.")) { closeMenu(); newGame(); } } },
+      { label: "Back to the adventure", fn: closeMenu },
+      { label: "Start over", fn: () => { if (confirm("Start a brand new adventure? Your progress will be erased.")) { closeMenu(); newGame(); } } },
     ]);
     $("menu").hidden = false;
   }
@@ -1675,7 +1675,7 @@
     const saved = loadSave();
     const list = [];
     if (saved) list.push({ label: "Continue", fn: () => { S = saved; startPlaying(); } });
-    list.push({ label: "New Game", fn: () => { if (!saved || confirm("Start a brand new game? Your saved game will be erased.")) newGame(); } });
+    list.push({ label: "New Adventure", fn: () => { if (!saved || confirm("Start a brand new adventure? Your saved progress will be erased.")) newGame(); } });
     $("title-logo").hidden = false;
     $("title-choices").hidden = false;
     choices("title-choices", list);
